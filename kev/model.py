@@ -1,5 +1,5 @@
-"""Decision model: causal LM backbone + block-causal branch mask + pointer readout."""
-import copy, math, os, re
+"""Decision model: causal LM backbone + block-causal branch mask + pointer / hybrid verbalizer-pointer readout."""
+import copy, math, os, re, string
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -84,19 +84,51 @@ def user_tokens(tok, text):
 OPT_NONE, OPT_DECIDE = -1, -2   # values of enc["opt"]: instruction/state tokens, and the <decide> token
 
 
-def encode(tok, rec, max_state=MAX_STATE, max_branch=MAX_BRANCH, strict=False, option_isolation=False):
+def candidate_codebook(tok):
+    """Deterministic 255 single-token space-prefixed uppercase candidate codes (' A'..' Z', ' AA'..) plus (' No', ' Yes')
+    and '\nAnswer:' prompt tail, cached on the tokenizer instance."""
+    cached = getattr(tok, "_kev_codebook", None)
+    if cached is not None:
+        return cached
+    prefix_str = "\nAnswer:"
+    answer_ids = tok.encode(prefix_str, add_special_tokens=False)
+    special_set = set(tok.all_special_ids)
+    extra = sorted(
+        (s.lstrip("Ġ ") for s in tok.get_vocab()
+         if s.lstrip("Ġ ").isascii() and s.lstrip("Ġ ").isalpha() and s.lstrip("Ġ ").isupper() and 2 <= len(s.lstrip("Ġ ")) <= 3),
+        key=lambda s: (len(s), s),
+    )
+    seen = set()
+    cands = list(string.ascii_uppercase) + [s for s in extra if not (s in seen or seen.add(s))]
+    codes, code_ids, used = [], [], set()
+    for c in cands:
+        comb = tok.encode(prefix_str + " " + c, add_special_tokens=False)
+        suf = comb[len(answer_ids):]
+        if comb[:len(answer_ids)] == answer_ids and len(suf) == 1 and suf[0] not in special_set and suf[0] not in used:
+            codes.append(c); code_ids.append(suf[0]); used.add(suf[0])
+        if len(codes) == 255:
+            break
+    if len(codes) < 255:
+        raise ValueError(f"tokenizer only yielded {len(codes)} single-token candidate codes; need 255")
+    no_suf = tok.encode(prefix_str + " No", add_special_tokens=False)[len(answer_ids):]
+    yes_suf = tok.encode(prefix_str + " Yes", add_special_tokens=False)[len(answer_ids):]
+    no_yes_ids = (no_suf[0], yes_suf[0]) if len(no_suf) == 1 and len(yes_suf) == 1 else (code_ids[0], code_ids[1])
+    cached = {"codes": tuple(codes), "code_ids": tuple(code_ids), "no_yes_ids": no_yes_ids, "answer_ids": tuple(answer_ids)}
+    tok._kev_codebook = cached
+    return cached
+
+
+def encode(tok, rec, max_state=MAX_STATE, max_branch=MAX_BRANCH, strict=False, option_isolation=False, coded_options=False):
     """Pack one record: [<state> ...] then per-question [<q> instr <opt> o </opt>... <decide>].
 
     Returns ids, seg (0 = state, k = question k), pos (branch positions restart after state),
-    decide_idx [Q], opt_idx [Q][K] (index of </opt> token for each option), opt (per-token option index within its
-    question: OPT_NONE for state/instruction, 0..K-1 for option spans, OPT_DECIDE for <decide>).
+    decide_idx [Q], opt_idx [Q][K] (index of </opt> token for each option), opt_spans [Q][K] ((start, end) slice per option),
+    qtypes [Q], opt (per-token option index within its question: OPT_NONE for state/instruction, 0..K-1 for option spans,
+    OPT_DECIDE for the decide suffix).
 
-    option_isolation=True: every option span is its own sub-branch (it sees state + instruction + itself only), all
-    option spans share the same position ids, and <decide> sits at one fixed position after the longest span. Then the
-    per-option representations and <decide>'s attention over them are permutation-invariant by construction.
-
-    Not strict, a state over max_state tokens is cut to its first max_state (state_truncated; state_tokens is the whole
-    state's count, the <state> token included, as the limit counts it). Strict, it raises ContextOverflow.
+    coded_options=True: starts each option j with its unique 1-token candidate code (' A', ' B', ...) instead of identical
+    <opt>, and ends the question with '\nAnswer:' (falling back to ':' only if branch budget is tight), aligning Step-0
+    hidden states directly with the pretrained tied lm_head unembedding space.
     """
     state_tokens = user_tokens(tok, rec["state"])
     if strict and len(state_tokens) + 1 > max_state:
@@ -104,26 +136,40 @@ def encode(tok, rec, max_state=MAX_STATE, max_branch=MAX_BRANCH, strict=False, o
     S = [tok.convert_tokens_to_ids(SPECIAL[0])] + state_tokens[: max_state - 1]
     ids, seg, pos, opt = list(S), [0] * len(S), list(range(len(S))), [OPT_NONE] * len(S)
     q_id, o_id, c_id, d_id = (tok.convert_tokens_to_ids(t) for t in SPECIAL[1:])
-    decide_idx, opt_idx = [], []
+    cb = candidate_codebook(tok) if coded_options else None
+    decide_idx, opt_idx, opt_spans, qtypes = [], [], [], []
     for k, q in enumerate(rec["questions"], start=1):
         instr = [q_id] + user_tokens(tok, q["instr"])
-        spans = [[o_id] + user_tokens(tok, o) + [c_id] for o in q["options"]]
-        br = instr + [t for sp in spans for t in sp] + [d_id]
+        if coded_options:
+            code_ids = cb["code_ids"]
+            spans = [[code_ids[j]] + user_tokens(tok, (" " + o) if o[:1].isalnum() else o) + [c_id] for j, o in enumerate(q["options"])]
+            tail = list(cb["answer_ids"])
+            if len(instr) + sum(len(sp) for sp in spans) + len(tail) > max_branch - len(S):
+                spans = [[code_ids[j]] + user_tokens(tok, o) + [c_id] for j, o in enumerate(q["options"])]
+                if len(instr) + sum(len(sp) for sp in spans) + len(tail) > max_branch - len(S):
+                    tail = [cb["answer_ids"][-1]]
+        else:
+            spans = [[o_id] + user_tokens(tok, o) + [c_id] for o in q["options"]]
+            tail = [d_id]
+        br = instr + [t for sp in spans for t in sp] + tail
         if len(br) > max_branch - len(S):
             raise ContextOverflow(f"branch too long: {len(br)} tokens with a {len(S)}-token state (row limit {max_branch})")
         base = len(ids); p0 = len(S)
-        br_opt = [OPT_NONE] * len(instr) + [j for j, sp in enumerate(spans) for _ in sp] + [OPT_DECIDE]
+        br_opt = [OPT_NONE] * len(instr) + [j for j, sp in enumerate(spans) for _ in sp] + [OPT_DECIDE] * len(tail)
         if option_isolation:
             longest = max(len(sp) for sp in spans)
-            br_pos = list(range(p0, p0 + len(instr))) + [p0 + len(instr) + i for sp in spans for i in range(len(sp))] + [p0 + len(instr) + longest]
+            br_pos = list(range(p0, p0 + len(instr))) + [p0 + len(instr) + i for sp in spans for i in range(len(sp))] + [p0 + len(instr) + longest + i for i in range(len(tail))]
         else:
             br_pos = list(range(p0, p0 + len(br)))
-        ends, cursor = [], len(instr)
+        ends, sp_bounds, cursor = [], [], len(instr)
         for sp in spans:
+            sp_bounds.append((base + cursor, base + cursor + len(sp)))
             cursor += len(sp); ends.append(cursor - 1)
         ids += br; seg += [k] * len(br); pos += br_pos; opt += br_opt
         decide_idx.append(base + len(br) - 1); opt_idx.append([base + e for e in ends])
-    return {"ids": ids, "seg": seg, "pos": pos, "opt": opt, "option_isolation": option_isolation, "decide_idx": decide_idx, "opt_idx": opt_idx,
+        opt_spans.append(sp_bounds); qtypes.append(q.get("qtype", "choice"))
+    return {"ids": ids, "seg": seg, "pos": pos, "opt": opt, "option_isolation": option_isolation, "coded_options": coded_options,
+            "decide_idx": decide_idx, "opt_idx": opt_idx, "opt_spans": opt_spans, "qtypes": qtypes,
             "labels": [q["label"] for q in rec["questions"]], "state_tokens": len(state_tokens) + 1, "state_truncated": len(state_tokens) + 1 > max_state}
 
 
@@ -142,11 +188,11 @@ def admit(model, tok, rec, truncate=False):
                               "shorten the document or split it across requests", state_tokens=e.state_tokens, max_state=e.max_state) from None
 
 
-def fits(rec, *tokenizers, max_state=MAX_STATE, max_branch=MAX_BRANCH, max_packed=MAX_PACKED):
+def fits(rec, *tokenizers, max_state=MAX_STATE, max_branch=MAX_BRANCH, max_packed=MAX_PACKED, coded_options=False):
     """True when the internal record encodes strictly (no truncation) within the training context under every tokenizer
     given (frozen suites are admitted against the tokenizers of all their pinned bases)."""
     try:
-        return all(len(encode(tok, rec, max_state=max_state, max_branch=max_branch, strict=True)["ids"]) <= max_packed for tok in tokenizers)
+        return all(len(encode(tok, rec, max_state=max_state, max_branch=max_branch, strict=True, coded_options=coded_options)["ids"]) <= max_packed for tok in tokenizers)
     except ValueError:
         return False
 
@@ -188,18 +234,23 @@ def branch_mask_batch(segs, device, dtype=torch.float32, opts=None, length=None)
 def rows_of(enc):
     """Split a packed encoding into its state and per-question branch rows.
 
-    Returns (state_ids, state_pos, rows) with rows[k] = {"ids", "pos", "decide", "opts"}: the branch tokens of question
-    k with their (already state-continuing) positions, and the readout offsets *within the branch*. Feeding
-    state + rows[k] as one causal row is equivalent to the packed block-causal form for that question, on any
-    architecture: the row contains exactly the tokens question k may attend to, in the same positions."""
+    Returns (state_ids, state_pos, rows) with rows[k] = {"ids", "pos", "decide", "opts", "spans", "qtype"}: the branch tokens
+    of question k with their (already state-continuing) positions, and the readout offsets *within the branch*."""
     seg = enc["seg"]; Ls = seg.count(0)
+    opt_spans = enc.get("opt_spans") or [[(o, o + 1) for o in oi] for oi in enc["opt_idx"]]
+    qtypes = enc.get("qtypes") or ["choice"] * len(enc["decide_idx"])
     rows, start = [], Ls
-    for k, (d, oi) in enumerate(zip(enc["decide_idx"], enc["opt_idx"]), start=1):
-        end = d + 1                                    # <decide> is the last token of its branch
+    for k, (d, oi, sp, qt) in enumerate(zip(enc["decide_idx"], enc["opt_idx"], opt_spans, qtypes), start=1):
+        end = d + 1                                    # decide suffix ends its branch
         if seg[start] != k or seg[end - 1] != k: raise ValueError("branch layout mismatch")
-        rows.append({"ids": enc["ids"][start:end], "pos": enc["pos"][start:end], "decide": d - start, "opts": [o - start for o in oi]})
+        rows.append({"ids": enc["ids"][start:end], "pos": enc["pos"][start:end], "decide": d - start,
+                     "opts": [o - start for o in oi], "spans": [(s - start, e - start) for s, e in sp], "qtype": qt})
         start = end
     return enc["ids"][:Ls], enc["pos"][:Ls], rows
+
+
+def _inv_softplus(y):
+    return math.log(math.expm1(y))
 
 
 class PointerHead(nn.Module):
@@ -223,6 +274,122 @@ class PointerHead(nn.Module):
         return z if self.training or self.temperature == 1.0 else z / self.temperature
 
 
+class HybridDecisionHead(nn.Module):
+    """Dual-geometry readout combining:
+    1. Pretrained tied-lm_head verbalizer logits over single-token candidate codes (+ ' No'/' Yes' on Noul) with learned
+       per-code prior debiasing, preserving zero-shot semantic/knowledge alignment at Step 0;
+    2. Residual multi-layer full-attention feature fusion + query-guided option span pooling + competitor mean-centered
+       LogitNorm cosine pointer + SwiGLU bilinear interaction;
+    3. Monotonic cumulative threshold link for ordered Score questions."""
+
+    def __init__(self, d, dp=256, code_ids=(), no_yes_ids=(0, 1), n_mid_layers=0):
+        super().__init__()
+        self.dp = dp
+        self.scale = 1.0 / math.sqrt(dp)
+        self.temperature = 1.0
+        self.register_buffer("code_ids", torch.tensor(code_ids, dtype=torch.long), persistent=True)
+        self.register_buffer("no_yes_ids", torch.tensor(no_yes_ids, dtype=torch.long), persistent=True)
+
+        # 1. Multi-layer full-attention residual fusion (zero-initialized so Step 0 == final layer)
+        self.n_mid_layers = n_mid_layers
+        self.mid_norms = nn.ModuleList([nn.RMSNorm(d, eps=1e-6) for _ in range(n_mid_layers)])
+        self.layer_betas = nn.Parameter(torch.zeros(n_mid_layers))
+
+        # 2. Pretrained lm_head verbalizer scales & prior debiasing
+        self.theta_lm = nn.Parameter(torch.tensor(_inv_softplus(0.7)))
+        self.code_bias = nn.Parameter(torch.zeros(max(len(code_ids), 255)))
+        self.theta_yn = nn.Parameter(torch.tensor(_inv_softplus(0.5)))
+        self.yn_bias = nn.Parameter(torch.zeros(2))
+
+        # 3. Query-guided option span pooling + competitor-centered LogitNorm pointer + SwiGLU residual
+        self.w_pool = nn.Linear(d, dp)
+        self.w_tok = nn.Linear(d, dp)
+        self.gamma_span = nn.Parameter(torch.tensor(0.5))
+        self.q = nn.Linear(d, dp)
+        self.k = nn.Linear(d, dp)
+        self.k_delta = nn.Linear(d, dp)
+        self.tau_proj = nn.Linear(d, 1)
+        nn.init.zeros_(self.tau_proj.weight); nn.init.constant_(self.tau_proj.bias, -2.0)
+        self.mlp1 = nn.Linear(dp, dp)
+        self.mlp2 = nn.Linear(dp, 1)
+        nn.init.zeros_(self.mlp2.weight); nn.init.zeros_(self.mlp2.bias)
+        self.ptr_scale = nn.Parameter(torch.tensor(0.1))
+
+        # 4. Monotonic cumulative threshold link for Score questions
+        self.ord_u = nn.Linear(d, 1)
+        self.ord_u_ctx = nn.Linear(d, 1, bias=False)
+        self.ord_th0 = nn.Linear(d, 1)
+        self.ord_th_delta = nn.Linear(2 * d, 1)
+        self.theta_ord = nn.Parameter(torch.tensor(_inv_softplus(0.05)))
+
+    def mix_layers(self, h_final, h_mids=None):
+        if not self.n_mid_layers or not h_mids:
+            return h_final
+        out = h_final
+        for m, (norm, h_m) in enumerate(zip(self.mid_norms, h_mids)):
+            out = out + self.layer_betas[m] * norm(h_m)
+        return out
+
+    def score_question(self, h_final, h_mids, decide_pos, opt_spans, qtype, embed_weight):
+        K = len(opt_spans)
+        # 1. Pretrained tied lm_head verbalizer readout on exact final-layer normalized state
+        h_dec_lm = h_final[decide_pos]  # [d]
+        c_ids = self.code_ids[:K]
+        e_codes = F.embedding(c_ids, embed_weight).float()  # [K, d]
+        z_lm = (e_codes @ h_dec_lm) * F.softplus(self.theta_lm) - self.code_bias[:K]
+        if qtype == "noul" and K == 2:
+            e_yn = F.embedding(self.no_yes_ids, embed_weight).float()  # [2, d]
+            z_lm = z_lm + (e_yn @ h_dec_lm) * F.softplus(self.theta_yn) - self.yn_bias
+
+        # 2. Multi-layer mixed span-pooled competitor-centered pointer readout
+        h_mix = self.mix_layers(h_final, h_mids)  # [L, d]
+        h_dec = h_mix[decide_pos]  # [d]
+        u_pool = self.w_pool(h_dec)  # [dp]
+        lengths = [e - s for s, e in opt_spans]
+        cat_spans = torch.cat([h_mix[s:e] for s, e in opt_spans], dim=0)  # [sum m_j, d]
+        span_scores = (self.w_tok(cat_spans) @ u_pool) * self.scale
+        pooled = []
+        offset = 0
+        for ln in lengths:
+            w = torch.softmax(span_scores[offset:offset + ln], dim=-1)
+            pooled.append(w @ cat_spans[offset:offset + ln])
+            offset += ln
+        h_span = torch.stack(pooled, dim=0)  # [K, d]
+        end_idx = torch.tensor([e - 1 for _, e in opt_spans], device=h_mix.device, dtype=torch.long)
+        h_end = h_mix[end_idx]  # [K, d]
+        h_bar = h_end + self.gamma_span * h_span  # [K, d]
+
+        mu = h_bar.mean(dim=0, keepdim=True)  # [1, d]
+        delta_h = h_bar - mu if K > 1 else torch.zeros_like(h_bar)
+        q_v = self.q(h_dec)  # [dp]
+        k_v = self.k(h_bar) + self.k_delta(delta_h)  # [K, dp]
+
+        q_norm = F.normalize(q_v, dim=-1, eps=1e-6)
+        k_norm = F.normalize(k_v, dim=-1, eps=1e-6)
+        tau = 1.0 + 15.0 * torch.sigmoid(self.tau_proj(h_dec).squeeze(-1))
+        z_cos = tau * (k_norm @ q_norm)
+        z_mlp = self.mlp2(F.silu(self.mlp1(k_v * q_v.unsqueeze(0)))).squeeze(-1)
+        z = z_lm + self.ptr_scale * (z_cos + z_mlp)
+
+        # 3. Monotonic cumulative threshold link for ordered Score questions
+        if qtype == "score" and K >= 2:
+            u = (self.ord_u(h_dec) + self.ord_u_ctx(mu.squeeze(0))).squeeze(-1)  # scalar
+            pair_sum = 0.5 * (h_bar[1:] + h_bar[:-1])  # [K-1, d]
+            pair_diff = h_bar[1:] - h_bar[:-1]         # [K-1, d]
+            th1 = self.ord_th0(pair_sum[0])            # [1]
+            if K > 2:
+                inc = F.softplus(self.ord_th_delta(torch.cat([pair_diff[1:], pair_sum[1:]], dim=-1)).squeeze(-1)) + 0.05
+                thresholds = torch.cat([th1, th1 + torch.cumsum(inc, dim=0)], dim=0)
+            else:
+                thresholds = th1
+            surv = torch.sigmoid(u - thresholds)       # P(Y >= b) for b=1..K-1, strictly decreasing
+            p_ord = torch.cat([1.0 - surv[:1], surv[:-1] - surv[1:], surv[-1:]], dim=0).clamp_min(1e-6)
+            p_ord = p_ord / p_ord.sum()
+            z = z + F.softplus(self.theta_ord) * torch.log(p_ord)
+
+        return z if self.training or self.temperature == 1.0 else z / self.temperature
+
+
 # What a loaded model exposes to kev.serve, kev.predictors and the Space: the scoring interface both DecisionModel (torch)
 # and kev.mlx_model.MLXDecisionModel implement. tests/test_mlx.py checks the MLX class against this list.
 SCORING_INTERFACE = ("encode", "forward", "probs", "probs_and_prefix", "probs_with_prefix", "probs_batch", "eval",
@@ -241,14 +408,17 @@ def probs_one(model, enc, prefix, keep):
 
 
 class DecisionModel(nn.Module):
-    def __init__(self, name, tok, device, lora=None, revision=None, attn=None, head_dim=256, option_isolation=False, special_embeddings=False, lora_targets="all", dtype=torch.float32,
+    def __init__(self, name, tok, device, lora=None, revision=None, attn=None, head_dim=256, head_type="pointer", option_isolation=False, special_embeddings=False, lora_targets="all", dtype=torch.float32,
                  weights=None, direct_load=False):
         """weights: a full-weight checkpoint directory whose saved backbone replaces the base's (kev.checkpoint's loader rule).
         direct_load: load the backbone straight onto `device` (transformers device_map) instead of staging it in host memory;
         full-weight training on several GPUs in one container needs it (N processes x a 51 GB checkpoint otherwise). Off by
         default: it changes where the rotary buffers are computed, so every other path keeps its bits."""
         super().__init__()
-        # backbone only (no vocab head): we never generate text.
+        if head_type not in ("pointer", "hybrid"):
+            raise ValueError(f"unknown head_type {head_type!r}")
+        self.head_type = head_type
+        # backbone only (no vocab head): we never generate text; tied embed_tokens stays in self.lm.
         # eager on MPS/CPU (known-good with our float 4D mask); SDPA on CUDA (accepts arbitrary additive masks).
         attn = attn or ("sdpa" if str(device).startswith("cuda") else "eager")
         # dtype: fp32 for training and exact evaluation; bf16 is a serving option for large backbones (8B on a 32 GB Mac)
@@ -262,6 +432,9 @@ class DecisionModel(nn.Module):
         self.hybrid = is_hybrid(self.lm.config)
         if self.hybrid and option_isolation: raise ValueError("option_isolation needs the packed mask; not available on hybrid backbones")
         self.option_isolation = option_isolation
+        layer_types = list(getattr(self.lm.config, "layer_types", None) or [])
+        n_layers = getattr(self.lm.config, "num_hidden_layers", len(layer_types))
+        self.mid_attn_layers = tuple(i for i, lt in enumerate(layer_types) if lt == "full_attention" and i < n_layers - 1) if head_type == "hybrid" else ()
         if lora:
             from peft import LoraConfig, get_peft_model
             extra = {"trainable_token_indices": {"embed_tokens": [tok.convert_tokens_to_ids(t) for t in SPECIAL]}} if special_embeddings else {}
@@ -273,9 +446,18 @@ class DecisionModel(nn.Module):
                 targets = targets + ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
             cfg = LoraConfig(task_type="FEATURE_EXTRACTION", r=lora, lora_alpha=2 * lora, lora_dropout=0.05, target_modules=targets, **extra)
             self.lm = get_peft_model(self.lm, cfg)
-        self.head = PointerHead(self.lm.config.hidden_size, dp=head_dim)
+        if head_type == "hybrid":
+            cb = candidate_codebook(tok)
+            self.head = HybridDecisionHead(self.lm.config.hidden_size, dp=head_dim, code_ids=cb["code_ids"],
+                                           no_yes_ids=cb["no_yes_ids"], n_mid_layers=len(self.mid_attn_layers))
+        else:
+            self.head = PointerHead(self.lm.config.hidden_size, dp=head_dim)
         self.device = device
         self.to(device)
+
+    def embed_weight(self):
+        base = self.lm.get_base_model() if hasattr(self.lm, "get_base_model") else self.lm
+        return base.embed_tokens.weight
 
     backend = "torch"           # kev.mlx_model.MLXDecisionModel is the other implementation of this scoring interface
     graphs = None               # kev.cuda_graphs.CudaGraphs for the serving passes of a hybrid backbone on CUDA (LoadOptions.cuda_graphs)
@@ -292,8 +474,8 @@ class DecisionModel(nn.Module):
         return str(next(self.lm.parameters()).dtype).removeprefix("torch.")
 
     def encode(self, tok, rec, **kw):
-        """encode() with this model's option-isolation setting; use this from serving/eval code."""
-        return encode(tok, rec, option_isolation=self.option_isolation, **kw)
+        """encode() with this model's option-isolation and coded-options setting; use this from serving/eval code."""
+        return encode(tok, rec, option_isolation=self.option_isolation, coded_options=(self.head_type == "hybrid"), **kw)
 
     def hidden(self, enc):
         return self.hidden_batch([enc])[0, : len(enc["ids"])]
@@ -323,21 +505,31 @@ class DecisionModel(nn.Module):
         mask = branch_mask_batch([e["seg"] for e in encs], self.device, dtype=lm_dtype, opts=[e["opt"] for e in encs] if isolate else None, length=ids.shape[1])
         return self.lm(input_ids=ids, position_ids=pos, attention_mask=mask).last_hidden_state.float()   # head stays fp32
 
+    def _score_row(self, h_item, decide_pos, opts, spans=None, qtype="choice", ew=None):
+        if self.head_type == "hybrid":
+            h_final, h_mids = h_item if isinstance(h_item, tuple) else (h_item, None)
+            return self.head.score_question(h_final, h_mids, decide_pos, spans, qtype, ew if ew is not None else self.embed_weight())
+        return self.head(h_item[decide_pos], h_item[torch.tensor(opts, device=self.device)])
+
     def _readout(self, h, enc):
+        if self.head_type == "hybrid":
+            h_final, h_mids = h if isinstance(h, tuple) else (h, None)
+            ew = self.embed_weight()
+            return [self.head.score_question(h_final, h_mids, d, sp, qt, ew)
+                    for d, sp, qt in zip(enc["decide_idx"], enc["opt_spans"], enc["qtypes"])]
         return [self.head(h[d], h[torch.tensor(oi, device=self.device)]) for d, oi in zip(enc["decide_idx"], enc["opt_idx"])]
 
     def rows_form(self, encs):
         """Whether these records run as causal rows: hybrid backbones always (the recurrent layers cannot honour the packed
         mask), attention-only ones when the packed sequence would exceed ROW_PASS_TOKENS (its L x L mask grows without
         bound with the number of questions). The two forms agree (tests/test_model.py::test_rows_match_packed)."""
-        return self.hybrid or any(len(e["ids"]) > ROW_PASS_TOKENS for e in encs)
+        return self.hybrid or self.head_type == "hybrid" or any(len(e["ids"]) > ROW_PASS_TOKENS for e in encs)
 
     def _rows_hidden(self, rows, cache=None, prefix_len=0):
-        """Hidden states of causal token rows, one [L_i, d] tensor per row. In eval mode the rows go through the backbone
-        rows_per_pass at a time; training keeps one batch (its batches are small and autograd needs the whole graph anyway).
-        With `cache`, the rows are branches continuing the cached state: in eager mode the cache is replicated once per
-        chunk, leaving the caller's prefix pristine, and the cached tokens are marked real in the attention mask."""
+        """Hidden states of causal token rows, one [L_i, d] tensor per row (or (h_final, [h_mid...]) when mid_attn_layers).
+        In eval mode the rows go through the backbone rows_per_pass at a time; training keeps one batch."""
         chunk = len(rows) if self.training else rows_per_pass([ids for ids, _ in rows], prefix_len)
+        need_mids = bool(self.mid_attn_layers)
         out = []
         for start in range(0, len(rows), chunk):
             part = rows[start:start + chunk]
@@ -357,8 +549,13 @@ class DecisionModel(nn.Module):
                 replica.reorder_cache(torch.zeros(len(part), dtype=torch.long, device=self.device))
                 att = torch.cat([torch.ones((len(part), prefix_len), dtype=torch.long, device=self.device), att], 1)
                 past = {"past_key_values": replica, "use_cache": True}
-            h = self.lm(input_ids=ids, position_ids=pos, attention_mask=att, **past).last_hidden_state.float()
-            out += [h[i, : len(row_ids)] for i, (row_ids, _) in enumerate(part)]
+            res = self.lm(input_ids=ids, position_ids=pos, attention_mask=att, output_hidden_states=need_mids, **past)
+            h = res.last_hidden_state.float()
+            if need_mids:
+                mids = [res.hidden_states[idx + 1].float() for idx in self.mid_attn_layers]
+                out += [(h[i, : len(row_ids)], [m[i, : len(row_ids)] for m in mids]) for i, (row_ids, _) in enumerate(part)]
+            else:
+                out += [h[i, : len(row_ids)] for i, (row_ids, _) in enumerate(part)]
         return out
 
     def forward_rows_batch(self, encs, shared_prefix=False):
@@ -367,19 +564,22 @@ class DecisionModel(nn.Module):
         per row (Q x state tokens), which training accepts; serving and probs() use the prefix cache instead. shared_prefix
         (training, hybrid Qwen3.5): the same rows computed with each state run once and its branches continuing from it,
         gradients included (kev.shared_prefix)."""
+        ew = self.embed_weight() if self.head_type == "hybrid" else None
         if shared_prefix:
             from .shared_prefix import branch_hidden   # here, not at the top: the HF Space vendors model.py alone
             splits = [rows_of(e) for e in encs]
-            return [[self.head(h[r["decide"]], h[torch.tensor(r["opts"], device=self.device)]) for h, r in zip(hs, rows)]
-                    for hs, (_, _, rows) in zip(branch_hidden(self.lm, splits, self.pad_id, self.device), splits)]
-        rows, readouts = [], []   # one causal row per question; readouts[i] = (record, <decide> offset, option offsets)
+            return [[self._score_row(h, r["decide"], r["opts"], r["spans"], r["qtype"], ew) for h, r in zip(hs, rows)]
+                    for hs, (_, _, rows) in zip(branch_hidden(self.lm, splits, self.pad_id, self.device, self.mid_attn_layers), splits)]
+        rows, readouts = [], []   # one causal row per question; readouts[i] = (record, <decide> offset, option offsets, spans, qtype)
         for b, e in enumerate(encs):
             S, Sp, brs = rows_of(e)
             for r in brs:
-                rows.append((S + r["ids"], Sp + r["pos"])); readouts.append((b, len(S) + r["decide"], [len(S) + o for o in r["opts"]]))
+                rows.append((S + r["ids"], Sp + r["pos"]))
+                readouts.append((b, len(S) + r["decide"], [len(S) + o for o in r["opts"]],
+                                 [(len(S) + s, len(S) + end) for s, end in r["spans"]], r["qtype"]))
         out = [[] for _ in encs]
-        for h, (b, d, oi) in zip(self._rows_hidden(rows), readouts):
-            out[b].append(self.head(h[d], h[torch.tensor(oi, device=self.device)]))
+        for h, (b, d, oi, sp, qt) in zip(self._rows_hidden(rows), readouts):
+            out[b].append(self._score_row(h, d, oi, sp, qt, ew))
         return out
 
     def forward(self, enc):
@@ -410,7 +610,8 @@ class DecisionModel(nn.Module):
         layout, minus the recomputed state)."""
         S, _, rows = rows_of(enc)
         hs = self._rows_hidden([(r["ids"], r["pos"]) for r in rows], cache=cache, prefix_len=len(S))
-        ps = [F.softmax(self.head(h[r["decide"]], h[torch.tensor(r["opts"], device=self.device)]), -1) for h, r in zip(hs, rows)]
+        ew = self.embed_weight() if self.head_type == "hybrid" else None
+        ps = [F.softmax(self._score_row(h, r["decide"], r["opts"], r["spans"], r["qtype"], ew), -1) for h, r in zip(hs, rows)]
         return list(torch.cat(ps).cpu().split([len(p) for p in ps]))   # one device sync for the request, not one per question
 
     @torch.no_grad()
@@ -471,7 +672,7 @@ class DecisionModel(nn.Module):
         splits = [rows_of(e) for e in encs]
         def fits(i, cached):
             S, _, rows = splits[i]
-            return self.graphs is not None and self.graphs.admits(len(S), [len(r["ids"]) for r in rows], cached)
+            return self.head_type == "pointer" and self.graphs is not None and self.graphs.admits(len(S), [len(r["ids"]) for r in rows], cached)
         long = {i for i in range(len(encs)) if prefixes[i] is None and not fits(i, False) and fits(i, True)}
         batched = [i for i in range(len(encs)) if i in long or fits(i, prefixes[i] is not None)]
         out = {i: probs_one(self, encs[i], prefixes[i], keep[i]) for i in sorted(set(range(len(encs))) - set(batched))}

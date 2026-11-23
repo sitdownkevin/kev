@@ -55,6 +55,7 @@ class Meta:
     base_revision: str | None = None
     lora: int = 0
     head_dim: int = 256
+    head_type: str = "pointer"     # "pointer": standard PointerHead; "hybrid": HybridDecisionHead (lm_head + multi-layer span pointer + ordinal link)
     option_isolation: bool = False
     special_embeddings: bool = False
     weights_dtype: str = "fp32"
@@ -63,7 +64,7 @@ class Meta:
     weights: str = "lora"          # "lora": an adapter on the base; "full": the whole backbone is in the checkpoint (kev.train --full_ft)
     extra: dict = field(default_factory=dict)
 
-    KNOWN = ("base", "head", "base_revision", "lora", "head_dim", "option_isolation", "special_embeddings", "weights_dtype", "temperature", "holdout", "weights")
+    KNOWN = ("base", "head", "base_revision", "lora", "head_dim", "head_type", "option_isolation", "special_embeddings", "weights_dtype", "temperature", "holdout", "weights")
 
     @classmethod
     def from_dict(cls, d):
@@ -287,7 +288,7 @@ class Checkpoint:
         """-> (model, True). Full weights load in `saved_dtype`; an explicit dtype still casts on purpose (fp32: the same
         values computed in fp32). Nothing to merge (`load` refuses lora_scale for full weights on either backend)."""
         meta = self.meta
-        return DecisionModel(meta.base, tok, device, head_dim=meta.head_dim, option_isolation=meta.option_isolation,
+        return DecisionModel(meta.base, tok, device, head_dim=meta.head_dim, head_type=meta.head_type, option_isolation=meta.option_isolation,
                              dtype=opts.dtype or getattr(torch, self.saved_dtype()), attn=opts.attn, weights=self.path), True
 
     def _adapted_torch(self, tok, device, opts):
@@ -302,7 +303,7 @@ class Checkpoint:
             dtype, merge = torch.bfloat16, merge and bool(opts.fused)
         merge = merge and not self.adapter_config().get("trainable_token_indices")   # token-trained adapters stay unmerged
         m = DecisionModel(meta.base, tok, device, lora=None, revision=meta.base_revision, head_dim=meta.head_dim,
-                          option_isolation=meta.option_isolation, dtype=dtype, attn=opts.attn)
+                          head_type=meta.head_type, option_isolation=meta.option_isolation, dtype=dtype, attn=opts.attn)
         m.lm = PeftModel.from_pretrained(m.lm, self.path, torch_device=str(device)).to(device)   # trainable token embeddings, if any, live in the adapter
         if opts.lora_scale != 1:
             for module in m.lm.modules():
@@ -313,7 +314,7 @@ class Checkpoint:
         if dtype != torch.float32: m.lm = m.lm.to(dtype)
         return m, merge
 
-    COMPAT_FIELDS = ("base", "base_revision", "lora", "head_dim", "option_isolation", "special_embeddings", "weights")
+    COMPAT_FIELDS = ("base", "base_revision", "lora", "head_dim", "head_type", "option_isolation", "special_embeddings", "weights")
 
     def warm_start(self, model, ours):
         """Delta training: load this checkpoint's weights (adapter, or full backbone) and pointer head into `model` (a fresh

@@ -18,8 +18,10 @@ import torch
 import torch.nn.functional as F
 from . import full_ft
 from .checkpoint import Checkpoint, Meta, write_meta
+from .contrastive import paired_flip
 from .device import DEVICE_HELP, DEVICES, allocated_bytes, empty_cache, select, sync
 from .data import EVAL_ONLY, build, augment, load_records, materialize, none_pair, source_seed
+from .metrics import ece
 from .suite import SYNTHETIC_SOURCES, digest, load_split, read_json, read_manifest, validate_training, write_json
 from .model import MAX_STATE, MAX_TRAIN_STATE, DecisionModel, fits, load_tokenizer, rows_of, training_context, user_tokens
 
@@ -102,7 +104,7 @@ def training_requests(a, tok, manifest, holdout):
     if not manifest or a.data:
         # frozen suites are filtered to the training context when they are frozen (kev.suite.select_unique); records built
         # on the fly here are not, so apply the same rule instead of letting the strict encoder abort the run (issue #5)
-        kept = [r for r in reqs if fits(materialize(r), tok, **training_context(a.max_state))]
+        kept = [r for r in reqs if fits(materialize(r), tok, coded_options=(a.head_type == "hybrid"), **training_context(a.max_state))]
         if len(kept) < len(reqs):
             c = training_context(a.max_state)
             print(f"dropped {len(reqs) - len(kept)} of {len(reqs)} records that exceed the training context "
@@ -395,6 +397,10 @@ def parse_args():
     ap.add_argument("--option_isolation", type=int, choices=[0, 1], default=0, help="option spans are isolated sub-branches with shared positions (exact permutation invariance)")
     ap.add_argument("--special_embeddings", type=int, choices=[0, 1], default=0, help="also train the embeddings of the 5 delimiter tokens")
     ap.add_argument("--head_dim", type=int, default=256, help="pointer head dimension")
+    ap.add_argument("--head_type", choices=["pointer", "hybrid"], default="pointer", help="readout architecture: pointer or hybrid verbalizer-pointer")
+    ap.add_argument("--lp_warmup_steps", type=int, default=0, help="LP-FT head-only warmup steps before unfreezing backbone/LoRA")
+    ap.add_argument("--ema_decay", type=float, default=0.0, help="EMA decay over trainable parameters (e.g. 0.998; 0 disables)")
+    ap.add_argument("--ood_suite", default="", help="optional frozen OOD suite directory evaluated periodically on clean knowable development rows")
     ap.add_argument("--lora_targets", choices=["all", "dense", "attn", "qv"], default="all", help="LoRA module set; fewer modules = less drift from the base; dense = all minus the DeltaNet projections on hybrid bases")
     ap.add_argument("--base_revision", default="", help="pin the base commit when the suite manifest does not pin this base")
     ap.add_argument("--p_none", type=float, default=0.1)
@@ -435,6 +441,10 @@ def parse_args():
                                                              "e.g. 0.25,0.5,0.75, into <snapshot_dir>/step-<N>/checkpoint; kept, never deleted ('' or none: no snapshots)")
     ap.add_argument("--snapshot_every_steps", type=int, default=0, help="full-weight: also write a snapshot every N optimizer steps")
     ap.add_argument("--snapshot_dir", default="", help="where snapshots go (default <out>-snapshots; a study trial's are <trial>/snapshots)")
+    ap.add_argument("--swanlab_project", default="", help="SwanLab project name for real-time logging (empty = disabled)")
+    ap.add_argument("--swanlab_run", default="", help="SwanLab experiment name (default: basename of --out)")
+    ap.add_argument("--eval_every", type=int, default=0, help="run development-split evaluation every N optimizer steps (0 = disabled)")
+    ap.add_argument("--eval_max_records", type=int, default=0, help="cap periodic eval to a deterministic subsample of N records (0 = full development split)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     if a.shared_prefix is None: a.shared_prefix = a.full_ft
@@ -444,6 +454,8 @@ def parse_args():
         ap.error("--dtype bf16 requires --device cuda")
     if a.lr <= 0 or a.head_lr < 0 or a.weight_decay < 0 or min(a.ord_w, a.perm_kl, a.anchor_w) < 0 or not 0 <= a.perm_frac <= 1:
         ap.error("invalid learning rate or loss weights")
+    if a.lp_warmup_steps < 0 or not (0.0 <= a.ema_decay < 1.0):
+        ap.error("--lp_warmup_steps must be >= 0 and 0 <= --ema_decay < 1")
     loss_options = (a.label_smoothing, a.brier_w, a.focal_gamma)
     if not all(math.isfinite(v) and v >= 0 for v in loss_options) or a.label_smoothing > 1 or sum(v > 0 for v in loss_options) > 1:
         ap.error("use at most one finite, nonnegative loss modifier; smoothing must be <= 1")
@@ -509,6 +521,110 @@ def grad_norm_summary(grad_norms):
             for ep, norms in enumerate(grad_norms) if norms]
 
 
+def encode_eval_split(model, tok, reqs, max_state):
+    """Pre-encode evaluation records once (deterministic, unaugmented) for fast periodic evaluation."""
+    c = training_context(max_state)
+    limits = {"max_state": c["max_state"], "max_branch": c["max_branch"]}
+    encoded = []
+    for req in reqs:
+        rec = materialize(req)
+        encoded.append((req.get("_meta", {}), rec, model.encode(tok, rec, strict=True, **limits)))
+    return encoded
+
+
+def init_ema(params, device):
+    return [p.detach().to(device=device, dtype=torch.float32).clone() for p in params]
+
+
+@torch.no_grad()
+def update_ema(params, ema_tensors, decay, step):
+    eff_decay = min(decay, (1.0 + step) / (10.0 + step))
+    for p, shadow in zip(params, ema_tensors):
+        src = p.detach()
+        if src.device != shadow.device or src.dtype != shadow.dtype:
+            src = src.to(device=shadow.device, dtype=shadow.dtype)
+        shadow.lerp_(src, 1.0 - eff_decay)
+
+
+@contextlib.contextmanager
+def ema_scope(params, ema_tensors):
+    if ema_tensors is None:
+        yield
+        return
+    backups = [p.detach().clone() for p in params]
+    try:
+        with torch.no_grad():
+            for p, shadow in zip(params, ema_tensors):
+                p.copy_(shadow.to(device=p.device, dtype=p.dtype))
+        yield
+    finally:
+        with torch.no_grad():
+            for p, bak in zip(params, backups):
+                p.copy_(bak)
+
+
+def _cosine_with_delay(step_idx, total_steps, delay_steps, warmup_steps, min_ratio=0.02):
+    if step_idx < delay_steps:
+        return 0.0
+    t = step_idx - delay_steps
+    rem = max(total_steps - delay_steps, 1)
+    w = min(max(warmup_steps, 1), rem)
+    if t < w:
+        return (t + 1) / w
+    if rem <= w:
+        return 1.0
+    prog = min(max((t - w) / (rem - w), 0.0), 1.0)
+    return min_ratio + 0.5 * (1.0 - min_ratio) * (1.0 + math.cos(math.pi * prog))
+
+
+@torch.no_grad()
+def evaluate_split(model, encoded, batch_size, shared_prefix, autocast, prefix="eval"):
+    """Evaluate accuracy, NLL, Brier score, ECE, and paired-flip metrics on pre-encoded records."""
+    was_training = model.training
+    model.eval()
+    confs, oks, nlls, briers, pair_rows = [], [], [], [], []
+    try:
+        for i in range(0, len(encoded), max(batch_size, 1)):
+            chunk = encoded[i:i + max(batch_size, 1)]
+            with autocast:
+                logits_b = model.forward_batch([enc for _, _, enc in chunk], shared_prefix)
+            for (meta, rec, _), logits in zip(chunk, logits_b):
+                for z, q in zip(logits, rec["questions"]):
+                    p = F.softmax(z.float(), -1).cpu().tolist()
+                    y = q["label"]
+                    max_p = max(p)
+                    pred = p.index(max_p)
+                    if meta.get("source") != "unknowable":
+                        confs.append(float(max_p))
+                        oks.append(int(pred == y))
+                        nlls.append(-math.log(max(p[y], 1e-9)))
+                        briers.append(sum((pi - (1.0 if idx == y else 0.0)) ** 2 for idx, pi in enumerate(p)))
+                    if meta.get("pair_id"):
+                        pair_rows.append({"pair_id": meta["pair_id"], "sibling": meta["sibling"],
+                                          "question": q["qid"], "keys": q["keys"], "label": y, "p": p})
+    finally:
+        if was_training:
+            model.train()
+    n = max(len(oks), 1)
+    out = {
+        f"{prefix}/acc": sum(oks) / n,
+        f"{prefix}/nll": sum(nlls) / n,
+        f"{prefix}/brier": sum(briers) / n,
+        f"{prefix}/ece": float(ece(confs, oks)) if oks else 0.0,
+        f"{prefix}/n_questions": len(oks),
+    }
+    if pair_rows:
+        try:
+            pf = paired_flip(pair_rows)
+            if pf and pf.get("both_correct_rate") is not None:
+                out[f"{prefix}/pairs_both"] = float(pf["both_correct_rate"])
+            if pf and pf.get("flip_rate") is not None:
+                out[f"{prefix}/flip_rate"] = float(pf["flip_rate"])
+        except ValueError:
+            pass
+    return out
+
+
 def pinned_revision(a, manifest):
     """The base commit this run trains against: the suite's pin, or --base_revision when the suite has none."""
     revision = manifest["base_revisions"].get(a.base) if manifest else None
@@ -540,14 +656,16 @@ def main():
     anchor_sources = set(a.anchor_sources.split(",")) if a.anchor_sources else None
 
     tok = load_tokenizer(a.base, revision=revision)
-    model = DecisionModel(a.base, tok, dev, lora=None if a.full_ft else a.lora, revision=revision, head_dim=a.head_dim, lora_targets=a.lora_targets,
+    model = DecisionModel(a.base, tok, dev, lora=None if a.full_ft else a.lora, revision=revision, head_dim=a.head_dim,
+                          head_type=a.head_type, lora_targets=a.lora_targets,
                           option_isolation=bool(a.option_isolation), special_embeddings=bool(a.special_embeddings),
                           dtype=torch.bfloat16 if a.weights_dtype == "bf16" else torch.float32, direct_load=bool(a.full_ft))
     if a.checkpointing:
         model.lm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.lm.config.use_cache = False
     # what this run will save as head.pt; also the architecture a warm start must match
-    meta = Meta(base=a.base, base_revision=revision, lora=0 if a.full_ft else a.lora, head_dim=a.head_dim, option_isolation=bool(a.option_isolation),
+    meta = Meta(base=a.base, base_revision=revision, lora=0 if a.full_ft else a.lora, head_dim=a.head_dim, head_type=a.head_type,
+                option_isolation=bool(a.option_isolation),
                 special_embeddings=bool(a.special_embeddings), weights_dtype=a.weights_dtype, holdout=holdout, weights="full" if a.full_ft else "lora")
     init_source = None
     if a.init_from:
@@ -574,7 +692,9 @@ def main():
           f"{dict(Counter(q['qtype'] for r in reqs for q in materialize(r)['questions']))}")
 
     head_params = list(model.head.parameters()); head_ids = {id(p) for p in head_params}
-    groups = [{"params": [p for p in model.trainable_parameters() if id(p) not in head_ids], "lr": a.lr},
+    backbone_params = [p for p in model.trainable_parameters() if id(p) not in head_ids]
+    all_trainable = backbone_params + head_params
+    groups = [{"params": backbone_params, "lr": a.lr},
               {"params": head_params, "lr": a.head_lr or a.lr}]
     # full weights: one GPU keeps the fp32 masters and moments in host memory; FSDP2 ranks keep their shard's on the GPU
     opt = full_ft.MasterAdamW(groups, lr=a.lr, weight_decay=a.weight_decay, offload=world == 1, max_grad_norm=MAX_GRAD_NORM) if a.full_ft else torch.optim.AdamW(groups, lr=a.lr, weight_decay=a.weight_decay)
@@ -585,7 +705,20 @@ def main():
     steps = min(steps, a.max_steps) if a.max_steps else steps
     if a.full_ft and (problem := full_ft.too_many_snapshots(full_ft.snapshot_fractions(a.snapshot_fractions), a.snapshot_every_steps, steps)):
         raise SystemExit(f"kev.train: {problem}")   # before the first step (and before a resume point is read): nothing to lose yet
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr, a.head_lr or a.lr], total_steps=max(steps, 1), pct_start=0.1)
+    if a.lp_warmup_steps > 0:
+        bb_warm = max(1, int(0.08 * max(steps - a.lp_warmup_steps, 1)))
+        hd_warm = min(max(1, int(0.05 * max(steps, 1))), max(a.lp_warmup_steps, 50))
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=[
+            lambda s: _cosine_with_delay(s, max(steps, 1), a.lp_warmup_steps, bb_warm),
+            lambda s: _cosine_with_delay(s, max(steps, 1), 0, hd_warm),
+        ])
+    else:
+        sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr, a.head_lr or a.lr], total_steps=max(steps, 1), pct_start=0.1)
+    ema_tensors = init_ema(all_trainable, "cpu" if a.full_ft else dev) if a.ema_decay > 0 and not rank else None
+    lp_freeze_grad = a.lp_warmup_steps > 0 and not a.full_ft and not a.checkpointing and not a.resume
+    if lp_freeze_grad:
+        for p in backbone_params: p.requires_grad_(False)
+        print(f"lp-ft: froze {len(backbone_params)} backbone tensors for first {a.lp_warmup_steps} head-warmup steps", flush=True)
     step = seen = tokens_seen = peak_mem = optimizer_seconds = elapsed = start_epoch = start_mb = 0; step_seconds, resume_seconds = [], []; run = Counter()
     grad_norms = []   # per epoch, each optimizer step's global gradient norm before clipping
     resume_dir, resume_args = out_dir / "resume", {k: v for k, v in vars(a).items() if k not in RESUME_KNOBS}
@@ -603,6 +736,44 @@ def main():
         if position and (missed := snapshots.missed(step)):
             print(f"!!! snapshot(s) at step(s) {missed} are missing and cannot be written: this run continues from step {step}", flush=True)
     model.train(); t0, last, saved_at, stopped = time.time() - elapsed, time.time(), time.time(), False
+    sl = None
+    if a.swanlab_project and not rank:
+        import swanlab
+        if api_key := os.environ.get("SWANLAB_API_KEY"):
+            swanlab.login(api_key=api_key)
+        sl = swanlab.init(
+            project=a.swanlab_project,
+            experiment_name=a.swanlab_run or out_dir.name,
+            config={**vars(a), "total_steps": steps, "train_records": len(reqs), "base_revision": revision},
+        )
+    eval_encoded = None
+    eval_full_encoded = None
+    ood_encoded = None
+    if a.eval_every > 0 and not rank:
+        if manifest:
+            dev_reqs = load_split(a.suite, "development")
+            if a.eval_max_records > 0 and len(dev_reqs) > a.eval_max_records:
+                dev_sub = random.Random(a.seed + 999).sample(dev_reqs, a.eval_max_records)
+                eval_encoded = encode_eval_split(model, tok, dev_sub, a.max_state)
+                eval_full_encoded = encode_eval_split(model, tok, dev_reqs, a.max_state)
+                print(f"eval: periodic on {len(eval_encoded)} dev records every {a.eval_every} steps (full {len(eval_full_encoded)} at end)", flush=True)
+            else:
+                eval_encoded = encode_eval_split(model, tok, dev_reqs, a.max_state)
+                print(f"eval: periodic on {len(eval_encoded)} dev records every {a.eval_every} steps", flush=True)
+            ev0 = evaluate_split(model, eval_encoded, a.batch, a.shared_prefix, autocast, prefix="eval")
+            print(f"eval step 0/{steps} acc {ev0['eval/acc']:.4f} brier {ev0['eval/brier']:.4f} nll {ev0['eval/nll']:.4f} ece {ev0['eval/ece']:.4f} (n={ev0['eval/n_questions']})", flush=True)
+            if sl: sl.log(ev0, step=0)
+        if a.ood_suite:
+            ood_reqs = [r for r in load_split(a.ood_suite, "development")
+                        if r.get("_meta", {}).get("variant", "clean") == "clean" and r.get("_meta", {}).get("source") != "unknowable"]
+            ood_manifest = read_manifest(a.ood_suite)
+            ood_max_state = max(a.max_state, (ood_manifest.get("context") or {}).get("max_state", MAX_STATE))
+            ood_encoded = encode_eval_split(model, tok, ood_reqs, ood_max_state)
+            ood0 = evaluate_split(model, ood_encoded, a.batch, a.shared_prefix, autocast, prefix="ood")
+            pairs_str = f" pairs {ood0['ood/pairs_both']:.4f}" if "ood/pairs_both" in ood0 else ""
+            print(f"ood  step 0/{steps} acc {ood0['ood/acc']:.4f} brier {ood0['ood/brier']:.4f} nll {ood0['ood/nll']:.4f} ece {ood0['ood/ece']:.4f}{pairs_str} (n={ood0['ood/n_questions']})", flush=True)
+            if sl: sl.log(ood0, step=0)
+        last = time.time()
     for ep in range(a.epochs):
         rng.shuffle(reqs)
         if ep < start_epoch: continue   # the finished epochs' shuffles are replayed, so the interrupted epoch's order returns
@@ -634,11 +805,44 @@ def main():
                 grad_norms += [[] for _ in range(ep + 1 - len(grad_norms))]
                 grad_norms[ep].append(round(opt.grad_norm if a.full_ft else norm, 6))
                 sched.step(); opt.zero_grad(); step += 1
+                if ema_tensors is not None:
+                    update_ema(all_trainable, ema_tensors, a.ema_decay, step)
+                if lp_freeze_grad and step == a.lp_warmup_steps:
+                    for p in backbone_params: p.requires_grad_(True)
+                    print(f"lp-ft: unfroze backbone parameters at step {step}/{steps}", flush=True)
                 step_seconds.append(round(time.time() - last, 3)); last = time.time()
                 if dev == "mps": empty_cache(dev)   # MPS only: per-step cache release keeps the unified-memory footprint down; on CUDA it would just slow the step
                 if step % 10 == 0:
-                    print(f"ep{ep} step {step}/{steps} loss {run['ce']/run['n']:.3f} kl {run['kl']/max(run['kl_n'],1):.3f} anchor {run['anchor']/max(run['anchor_n'],1):.3f} {(time.time()-t0)/seen:.3f}s/rec", flush=True)
+                    ce_loss = run['ce'] / run['n']
+                    kl_loss = run['kl'] / max(run['kl_n'], 1)
+                    anc_loss = run['anchor'] / max(run['anchor_n'], 1)
+                    sec_per_rec = (time.time() - t0) / seen
+                    print(f"ep{ep} step {step}/{steps} loss {ce_loss:.3f} kl {kl_loss:.3f} anchor {anc_loss:.3f} {sec_per_rec:.3f}s/rec", flush=True)
+                    if sl:
+                        sl.log({
+                            "train/loss": ce_loss,
+                            "train/lr": sched.get_last_lr()[0],
+                            "train/head_lr": sched.get_last_lr()[-1],
+                            "train/grad_norm": grad_norms[ep][-1],
+                            "train/sec_per_rec": sec_per_rec,
+                            "train/tokens_seen": tokens_seen,
+                            "train/epoch": ep + (mb + 1) / len(plan),
+                        }, step=step)
                     run = Counter()
+                if (eval_encoded is not None or ood_encoded is not None) and a.eval_every > 0 and (step % a.eval_every == 0 or step == steps):
+                    with ema_scope(all_trainable, ema_tensors):
+                        if eval_encoded is not None:
+                            ev_target = eval_full_encoded if (step == steps and eval_full_encoded is not None) else eval_encoded
+                            ev = evaluate_split(model, ev_target, a.batch, a.shared_prefix, autocast, prefix="eval")
+                            tag = "eval(full)" if ev_target is eval_full_encoded else "eval"
+                            print(f"{tag} step {step}/{steps} acc {ev['eval/acc']:.4f} brier {ev['eval/brier']:.4f} nll {ev['eval/nll']:.4f} ece {ev['eval/ece']:.4f} (n={ev['eval/n_questions']})", flush=True)
+                            if sl: sl.log(ev, step=step)
+                        if ood_encoded is not None:
+                            ood_ev = evaluate_split(model, ood_encoded, a.batch, a.shared_prefix, autocast, prefix="ood")
+                            pairs_str = f" pairs {ood_ev['ood/pairs_both']:.4f}" if "ood/pairs_both" in ood_ev else ""
+                            print(f"ood  step {step}/{steps} acc {ood_ev['ood/acc']:.4f} brier {ood_ev['ood/brier']:.4f} nll {ood_ev['ood/nll']:.4f} ece {ood_ev['ood/ece']:.4f}{pairs_str} (n={ood_ev['ood/n_questions']})", flush=True)
+                            if sl: sl.log(ood_ev, step=step)
+                    last = time.time()
                 if step == steps: break
                 if snapshots and snapshots.due(step):
                     info = {"step": step, "steps": steps, "epoch": round(ep + (mb + 1) / len(plan), 6), "records_seen": round(full_ft.global_sum([seen])[0])}
@@ -659,6 +863,20 @@ def main():
     seen, tokens_seen = full_ft.global_sum([seen, tokens_seen])   # ranks' micro-batches differ in size under --length_sort
 
     wall = time.time() - t0
+    if ema_tensors is not None and not rank:
+        sel_target = eval_full_encoded or eval_encoded or ood_encoded
+        use_ema = True
+        if sel_target is not None:
+            ev_raw = evaluate_split(model, sel_target, a.batch, a.shared_prefix, autocast, prefix="raw")
+            with ema_scope(all_trainable, ema_tensors):
+                ev_ema = evaluate_split(model, sel_target, a.batch, a.shared_prefix, autocast, prefix="ema")
+            use_ema = ev_ema["ema/nll"] <= ev_raw["raw/nll"]
+            print(f"ema check: raw(acc={ev_raw['raw/acc']:.4f}, nll={ev_raw['raw/nll']:.4f}, brier={ev_raw['raw/brier']:.4f}) "
+                  f"vs ema(acc={ev_ema['ema/acc']:.4f}, nll={ev_ema['ema/nll']:.4f}, brier={ev_ema['ema/brier']:.4f}) -> saving {'EMA' if use_ema else 'RAW'}", flush=True)
+        if use_ema:
+            with torch.no_grad():
+                for p, shadow in zip(all_trainable, ema_tensors):
+                    p.copy_(shadow.to(device=p.device, dtype=p.dtype))
     if a.full_ft: full_ft.save_backbone(model.lm, a.out)   # every rank: FSDP2 gathers to rank 0
     else: model.lm.save_pretrained(a.out)
     if rank: return
@@ -674,6 +892,8 @@ def main():
                "weights": meta.weights, "peak_device_bytes": peak_mem, "device": dev, "dtype": a.dtype, "batch": a.batch,
                "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)})
     print("saved", a.out, flush=True)
+    if sl:
+        sl.finish()
 
 
 if __name__ == "__main__":

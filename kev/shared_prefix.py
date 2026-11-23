@@ -76,9 +76,10 @@ def _masks(allow, dtype, attn):
     return allow if attn == "sdpa" else torch.zeros(allow.shape, dtype=dtype, device=allow.device).masked_fill(~allow, torch.finfo(dtype).min)
 
 
-def branch_hidden(lm, splits, pad_id, device):
+def branch_hidden(lm, splits, pad_id, device, mid_attn_layers=()):
     """splits[b] = kev.model.rows_of(record b's encoding). -> per record, per question, the branch's final hidden states
-    [branch length, d] in fp32 (what the pointer head reads; the state's own hidden states are never needed)."""
+    [branch length, d] in fp32 (what the pointer head reads; the state's own hidden states are never needed), or
+    (h_final, [h_mid_l, ...]) when mid_attn_layers is non-empty."""
     base = lm.get_base_model() if hasattr(lm, "get_base_model") else lm
     owner = [b for b, (_, _, rows) in enumerate(splits) for _ in rows]
     branches = [r for _, _, rows in splits for r in rows]
@@ -90,13 +91,16 @@ def branch_hidden(lm, splits, pad_id, device):
     for i, r in enumerate(branches):   # right-padded; their positions already continue the state
         b_ids[i, :len(r["ids"])] = torch.tensor(r["ids"], device=device); b_pos[i, :len(r["pos"])] = torch.tensor(r["pos"], device=device); b_real[i, :len(r["ids"])] = True
     run = _method(base, "kev_shared_prefix", _forward)   # on an FSDP2 root: embeddings and final norm gathered as for base(...)
-    h_b = run(s_ids, s_pos, s_real, b_ids, b_pos, b_real, torch.tensor(owner, device=device))
+    res = run(s_ids, s_pos, s_real, b_ids, b_pos, b_real, torch.tensor(owner, device=device), tuple(mid_attn_layers))
+    h_b, mids = res if mid_attn_layers else (res, None)
     out = [[] for _ in splits]
-    for i, b in enumerate(owner): out[b].append(h_b[i, :len(branches[i]["ids"])])
+    for i, b in enumerate(owner):
+        ln = len(branches[i]["ids"])
+        out[b].append((h_b[i, :ln], [m[i, :ln] for m in mids]) if mid_attn_layers else h_b[i, :ln])
     return out
 
 
-def _forward(base, s_ids, s_pos, s_real, b_ids, b_pos, b_real, owner):
+def _forward(base, s_ids, s_pos, s_real, b_ids, b_pos, b_real, owner, mid_attn_layers=()):
     """The decoder stack over left-padded states and right-padded branches (owner[i] = the state of branch i)."""
     device, (Ls, Lb) = s_ids.device, (s_ids.shape[1], b_ids.shape[1])
     h_s = base.embed_tokens(s_ids) * s_real[..., None]; h_b = base.embed_tokens(b_ids) * b_real[..., None]
@@ -115,11 +119,16 @@ def _forward(base, s_ids, s_pos, s_real, b_ids, b_pos, b_real, owner):
     rope_s, rope_b = base.rotary_emb(h_s, s_pos[None].expand(3, -1, -1)), base.rotary_emb(h_b, b_pos[None].expand(3, -1, -1))
 
     recompute = base.gradient_checkpointing and base.training and torch.is_grad_enabled()
-    for layer in base.layers:
+    mid_set = set(mid_attn_layers)
+    mids = []
+    for idx, layer in enumerate(base.layers):
         step = _method(layer, "kev_shared_prefix_step", _step)
         args = (h_s, h_b, (rope_s, rope_b), (masks_s[layer.block_type], masks_b[layer.block_type]), (s_pos, b_pos), s_real, owner)
         h_s, h_b = checkpoint(step, *args, use_reentrant=False) if recompute else step(*args)
-    return base.norm(h_b).float()
+        if idx in mid_set:
+            mids.append(h_b.float())
+    h_final = base.norm(h_b).float()
+    return (h_final, mids) if mid_attn_layers else h_final
 
 
 def _step(layer, h_s, h_b, ropes, masks, positions, s_real, owner):

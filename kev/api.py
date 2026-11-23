@@ -113,7 +113,7 @@ def to_record(req: SystemOneRequest):
         else:
             opts = [render(x) for x in q.criteria]
             m["legend"] = dict(zip(m["keys"], opts))
-        qs.append({"instr": render(q.instructions), "options": opts, "label": 0}); meta.append(m)
+        qs.append({"instr": render(q.instructions), "options": opts, "qtype": q.type, "label": 0}); meta.append(m)
     return {"state": render(req.state), "questions": qs}, meta
 
 
