@@ -522,13 +522,15 @@ def grad_norm_summary(grad_norms):
 
 
 def encode_eval_split(model, tok, reqs, max_state):
-    """Pre-encode evaluation records once (deterministic, unaugmented) for fast periodic evaluation."""
+    """Pre-encode evaluation records once (deterministic, unaugmented) and sort by shape to minimize batch padding."""
     c = training_context(max_state)
     limits = {"max_state": c["max_state"], "max_branch": c["max_branch"]}
     encoded = []
     for req in reqs:
         rec = materialize(req)
-        encoded.append((req.get("_meta", {}), rec, model.encode(tok, rec, strict=True, **limits)))
+        enc = model.encode(tok, rec, strict=True, **limits)
+        encoded.append((req.get("_meta", {}), rec, enc))
+    encoded.sort(key=lambda item: (shape(item[2])[0], max(shape(item[2])[1], default=0)))
     return encoded
 
 
