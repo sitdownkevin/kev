@@ -29,8 +29,8 @@ OFFICIAL_4B_REFS = {
 
 # Official Kev-4B v1.0 locked test reports
 OFFICIAL_4B_TEST_REPORTS = {
-    "tv4-test": ("runs/locked/kev-4b-r10-ungated/summary.json", "suites.transfer.clean"),
-    "v7-test": ("runs/locked/kev-4b-r10-ungated/summary.json", "suites.decision.clean"),
+    "tv4-test": ("runs/release/kev-4b-r10.json", "candidate.locked_transfer"),
+    "v7-test": ("runs/release/kev-4b-r10.json", "candidate.locked_decision"),
     "breadth-test": ("runs/fam-4b-breadthtest/report.json", "clean"),
     "hard-test": ("runs/release/kev-4b-r10.json", "candidate.hard_test"),
     "devtools-test": ("runs/release/kev-4b-r10.json", "candidate.devtools_test"),
