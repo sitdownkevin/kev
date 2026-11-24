@@ -104,7 +104,7 @@ def training_requests(a, tok, manifest, holdout):
     if not manifest or a.data:
         # frozen suites are filtered to the training context when they are frozen (kev.suite.select_unique); records built
         # on the fly here are not, so apply the same rule instead of letting the strict encoder abort the run (issue #5)
-        kept = [r for r in reqs if fits(materialize(r), tok, coded_options=(a.head_type == "hybrid"), **training_context(a.max_state))]
+        kept = [r for r in reqs if fits(materialize(r), tok, coded_options=(a.head_type != "pointer"), **training_context(a.max_state))]
         if len(kept) < len(reqs):
             c = training_context(a.max_state)
             print(f"dropped {len(reqs) - len(kept)} of {len(reqs)} records that exceed the training context "
@@ -342,18 +342,53 @@ def record_variants(req, a, epoch, pairs=None):
     return variants, item_rng
 
 
+def attach_reversed_choices(rec, model, tok, a, limits, max_packed, req_id, epoch):
+    """Append antipodally reversed Choice branches ([K-1..0]) onto `rec` in the same shared_prefix pass when within max_packed."""
+    if a.rev_jsd_w <= 0:
+        return rec, None
+    rev_rng = random.Random(source_seed(a.seed, f"{epoch}:{req_id}:rev"))
+    if rev_rng.random() >= a.perm_frac:
+        return rec, None
+    extra_qs = []
+    for idx, q in enumerate(rec["questions"]):
+        K = len(q["options"])
+        if q["qtype"] == "choice" and K >= 3:
+            perm = list(reversed(range(K)))
+            rev_target = [q["target"][j] for j in perm] if q.get("target") is not None else None
+            extra_qs.append({
+                **q,
+                "qid": f"{q['qid']}__rev",
+                "options": [q["options"][j] for j in perm],
+                "keys": [q["keys"][j] for j in perm],
+                "label": perm.index(q["label"]),
+                **({"target": rev_target} if rev_target is not None else {}),
+                "_rev_of": idx,
+                "_rev_perm": perm,
+            })
+    if not extra_qs:
+        return rec, None
+    cand = {**rec, "questions": rec["questions"] + extra_qs}
+    try:
+        enc_cand = model.encode(tok, cand, strict=True, **limits)
+    except ValueError:
+        return rec, None
+    if enc_cand["state_tokens"] > a.rev_max_state or len(enc_cand["ids"]) > max_packed:
+        return rec, None
+    return cand, enc_cand
+
+
 def plan_shapes(model, tok, a, reqs, epoch, pairs, state_tokens):
     """--pass_tokens_max: {id(record): [(state tokens, [branch tokens of each question]) of every variant it trains this
-    epoch (record_variants: augmented, siblings included)]}, the shapes encode_batch will build, exactly. A branch's tokens
-    do not depend on the state (kev.model.encode tokenizes each part on its own), so the branches are encoded under an
-    empty state and the state's count comes from state_token_counts: the states are not tokenized a second time. The
-    branches are tokenized again every epoch (augmentation draws per epoch), a few minutes on the SFT corpus. Encoded
-    under a one-token state, a branch is not checked against its real state's row limit here: one that fits a one-token
-    state but not the real one still raises ContextOverflow in encode_batch, mid-epoch, as without this flag (frozen
-    suites are admitted with branch headroom, so it does not arise on them)."""
+    epoch (record_variants: augmented, siblings included)]}, the shapes encode_batch will build, exactly."""
     c = training_context(a.max_state)
-    branches = lambda v: [len(r["ids"]) for r in rows_of(model.encode(tok, {**materialize(v), "state": ""}, max_state=c["max_state"], max_branch=c["max_branch"]))[2]]
-    return {id(r): [(state_tokens[id(r)], branches(v)) for v in record_variants(r, a, epoch, pairs)[0]] for r in reqs}
+    limits = {"max_state": c["max_state"], "max_branch": c["max_branch"]}
+    def var_branches(r, v_idx, v):
+        rec = materialize(v)
+        if v_idx == 0 and a.rev_jsd_w > 0 and state_tokens[id(r)] <= a.rev_max_state:
+            rec_empty, _ = attach_reversed_choices({**rec, "state": ""}, model, tok, a, limits, c["max_packed"] - state_tokens[id(r)] + 1, r["_meta"]["id"], epoch)
+            rec = {**rec, "questions": rec_empty["questions"]}
+        return [len(row["ids"]) for row in rows_of(model.encode(tok, {**rec, "state": ""}, **limits))[2]]
+    return {id(r): [(state_tokens[id(r)], var_branches(r, vi, v)) for vi, v in enumerate(record_variants(r, a, epoch, pairs)[0])] for r in reqs}
 
 
 def encode_batch(model, tok, a, chunk, epoch, pairs=None):
@@ -366,7 +401,11 @@ def encode_batch(model, tok, a, chunk, epoch, pairs=None):
         variants, item_rng = record_variants(req, a, epoch, pairs)
         for v_idx, v in enumerate(variants):
             rec = materialize(v)
-            enc = model.encode(tok, rec, strict=True, **limits)
+            enc = None
+            if v_idx == 0 and a.rev_jsd_w > 0 and not a.row_budget:
+                rec, enc = attach_reversed_choices(rec, model, tok, a, limits, c["max_packed"], meta["id"], epoch)
+            if enc is None:
+                enc = model.encode(tok, rec, strict=True, **limits)
             if len(enc["ids"]) > c["max_packed"]:
                 raise ValueError(f"training request exceeds {c['max_packed']} packed tokens")
             parts = question_parts(enc, a.row_budget, a.shared_prefix)
@@ -399,9 +438,9 @@ def counterfactual_pair_terms(batch, logits_b, a, dev):
         if len(grp) != 2 or grp[0][0].request_id == grp[1][0].request_id:
             continue
         (va, la), (vb, lb) = grp
-        qb_map = {q["qid"]: (q, z.float()) for q, z in zip(vb.rec["questions"], lb)}
+        qb_map = {q["qid"]: (q, z.float()) for q, z in zip(vb.rec["questions"], lb) if "_rev_of" not in q}
         for qa, za_raw in zip(va.rec["questions"], la):
-            if qa["qid"] not in qb_map or qa.get("target") is not None:
+            if "_rev_of" in qa or qa["qid"] not in qb_map or qa.get("target") is not None:
                 continue
             qb, zb = qb_map[qa["qid"]]
             if qb.get("target") is not None:
@@ -454,11 +493,35 @@ def batch_loss(model, a, batch, dev, anchors, anchor_sources, autocast):
         logits2_b = model.forward_batch([v.permuted[0] for v in permuted], a.shared_prefix) if permuted else []
     loss = 0.0
     for v, logits in zip(batch, logits_b):
-        ce = sum(question_loss(z.float(), q, dev, a.ord_w, a.label_smoothing, a.brier_w, a.focal_gamma)
-                 for z, q in zip(logits, v.rec["questions"])) / len(logits) * v.share
+        qs = v.rec["questions"]
+        rev_map = {q["_rev_of"]: (i, q) for i, q in enumerate(qs) if "_rev_of" in q}
+        orig_indices = [i for i, q in enumerate(qs) if "_rev_of" not in q]
+        q_losses = []
+        rev_jsds = []
+        for idx in orig_indices:
+            q, z = qs[idx], logits[idx].float()
+            ql = question_loss(z, q, dev, a.ord_w, a.label_smoothing, a.brier_w, a.focal_gamma)
+            if idx in rev_map:
+                r_idx, rq = rev_map[idx]
+                rz = logits[r_idx].float()
+                rql = question_loss(rz, rq, dev, a.ord_w, a.label_smoothing, a.brier_w, a.focal_gamma)
+                ql = 0.5 * (ql + rql)
+                perm = rq["_rev_perm"]
+                lp1 = F.log_softmax(z, -1)
+                align_idx = torch.tensor([perm.index(j) for j in range(len(perm))], device=dev, dtype=torch.long)
+                lp2 = F.log_softmax(rz, -1)[align_idx]
+                m_lp = torch.logaddexp(lp1, lp2) - math.log(2.0)
+                jsd = 0.5 * (F.kl_div(m_lp, lp1, log_target=True, reduction="sum") + F.kl_div(m_lp, lp2, log_target=True, reduction="sum"))
+                rev_jsds.append(2.0 * jsd)
+            q_losses.append(ql)
+        ce = sum(q_losses) / max(len(q_losses), 1) * v.share
         terms["ce"] += ce.item(); loss = loss + ce
+        if rev_jsds:
+            rjsd = sum(rev_jsds) / len(rev_jsds) * v.share
+            loss = loss + a.rev_jsd_w * rjsd
+            terms["kl"] += rjsd.item(); terms["kl_n"] += v.share
         if anchors and v.request_id in anchors and (anchor_sources is None or v.source in anchor_sources):
-            kls = [t for t in (anchor_loss(z.float(), q, anchors[v.request_id].get(q["qid"]), dev) for z, q in zip(logits, v.rec["questions"])) if t is not None]
+            kls = [t for t in (anchor_loss(logits[i].float(), qs[i], anchors[v.request_id].get(qs[i]["qid"]), dev) for i in orig_indices) if t is not None]
             if kls:
                 kl_a = sum(kls) / len(kls) * v.share; loss = loss + a.anchor_w * kl_a; terms["anchor"] += kl_a.item(); terms["anchor_n"] += v.share
     for v, logits2 in zip(permuted, logits2_b):
@@ -506,7 +569,9 @@ def parse_args():
     ap.add_argument("--option_isolation", type=int, choices=[0, 1], default=0, help="option spans are isolated sub-branches with shared positions (exact permutation invariance)")
     ap.add_argument("--special_embeddings", type=int, choices=[0, 1], default=0, help="also train the embeddings of the 5 delimiter tokens")
     ap.add_argument("--head_dim", type=int, default=256, help="pointer head dimension")
-    ap.add_argument("--head_type", choices=["pointer", "hybrid"], default="pointer", help="readout architecture: pointer or hybrid verbalizer-pointer")
+    ap.add_argument("--head_type", choices=["pointer", "hybrid", "hybrid_set"], default="pointer", help="readout architecture: pointer, hybrid, or hybrid_set")
+    ap.add_argument("--rev_jsd_w", type=float, default=0.0, help="weight of shared-prefix antipodal reversed-order JSD consistency on Choice questions")
+    ap.add_argument("--rev_max_state", type=int, default=512, help="max state tokens for attaching reversed-order Choice branches")
     ap.add_argument("--use_dora", type=int, choices=[0, 1], default=0, help="enable weight-decomposed LoRA (DoRA)")
     ap.add_argument("--unlock_deltanet", type=int, choices=[0, 1], default=0, help="unfreeze Gated DeltaNet A_log, dt_bias, conv1d, and RMSNorm parameters")
     ap.add_argument("--pair_w", type=float, default=0.0, help="weight of counterfactual log-odds flip margin, JSD invariance, and none_pair margin")
