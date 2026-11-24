@@ -56,7 +56,7 @@ from kev.suite import digest, write_json  # noqa: E402
 CHUNK = 1 << 24                                                      # elements per fp32 step: bounds the temporaries (~200 MB)
 NOT_COPIED = ("head.pt", "training_config.json", "training_metrics.json")   # head.pt is rewritten; the rest describe the SFT run
 DTYPES = {"bf16": torch.bfloat16, "fp32": torch.float32}
-HEAD_FIELDS = ("head_dim", "option_isolation", "special_embeddings")        # what a blended pair of heads must share
+HEAD_FIELDS = ("head_dim", "head_type", "option_isolation", "special_embeddings")        # what a blended pair of heads must share
 
 
 def mix(sft, other, alpha):
@@ -140,7 +140,13 @@ def load_lora(ck, what="--toward"):
 
 
 def lora_endpoint(ck):
-    """The LoRA checkpoint's merged backbone in fp32: W (the base as its loader builds it) + peft's get_delta_weight."""
+    """The LoRA / DoRA checkpoint's merged backbone in fp32 (including any unlocked DeltaNet tensors)."""
+    from kev.checkpoint import LoadOptions
+    if ck.meta.use_dora or ck.meta.unlock_deltanet:
+        _, merged_model = ck.load("cpu", LoadOptions(dtype=torch.float32, merge=True, backend="torch"))
+        merged_sd = merged_model.lm.state_dict()
+        return Endpoint({n: tuple(t.shape) for n, t in merged_sd.items()}, merged_sd.__getitem__,
+                        {"kind": "dora_or_unlocked_lora", "merge": "fp32: Checkpoint.load(dtype=float32, merge=True)"})
     _, plain, layers = load_lora(ck)
 
     def tensor(name):
