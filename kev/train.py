@@ -765,8 +765,12 @@ def evaluate_split(model, encoded, batch_size, shared_prefix, autocast, prefix="
     model.eval()
     confs, oks, nlls, briers, pair_rows = [], [], [], [], []
     try:
-        for i in range(0, len(encoded), max(batch_size, 1)):
-            chunk = encoded[i:i + max(batch_size, 1)]
+        i = 0
+        while i < len(encoded):
+            st_len = shape(encoded[i][2])[0]
+            step_bs = 1 if st_len > 2048 else max(batch_size, 1)
+            chunk = [encoded[i]] if step_bs == 1 else [item for item in encoded[i:i + step_bs] if shape(item[2])[0] <= 2048]
+            i += len(chunk)
             with autocast:
                 logits_b = model.forward_batch([enc for _, _, enc in chunk], shared_prefix)
             for (meta, rec, _), logits in zip(chunk, logits_b):

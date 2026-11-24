@@ -111,33 +111,35 @@ def branch_hidden(lm, splits, pad_id, device, mid_attn_layers=()):
 
 def _forward(base, s_ids, s_pos, s_real, b_ids, b_pos, b_real, owner, mid_attn_layers=()):
     """The decoder stack over left-padded states and right-padded branches (owner[i] = the state of branch i)."""
-    device, (Ls, Lb) = s_ids.device, (s_ids.shape[1], b_ids.shape[1])
-    h_s = base.embed_tokens(s_ids) * s_real[..., None]; h_b = base.embed_tokens(b_ids) * b_real[..., None]
-    dtype, attn = h_s.dtype, base.config._attn_implementation
-    # attention: a state token sees the real state tokens up to itself; a branch token its record's real state and its
-    # own branch so far; a padded query keeps its diagonal so no softmax row is empty (its output is zeroed or unused)
-    causal = lambda n: torch.ones(n, n, dtype=torch.bool, device=device).tril()
-    eye = lambda n: torch.eye(n, dtype=torch.bool, device=device)
-    # States without padding (one per micro-batch, or all of one length) need no state mask under SDPA: None makes it
-    # causal (is_causal), the flash kernel's case. A 64k-token state's explicit mask would be 4 GB, kept for the whole
-    # backward, and would rule the flash kernel out.
-    plain = attn == "sdpa" and bool(s_real.all())
-    allow_b = torch.cat([s_real[owner][:, None, :].expand(-1, Lb, -1), (causal(Lb)[None] & b_real[:, None, :]) | eye(Lb)[None]], -1)
-    masks_s = {"full_attention": None if plain else _masks((causal(Ls)[None] & s_real[:, None, :]) | eye(Ls)[None], dtype, attn), "linear_attention": s_real.to(dtype)}
-    masks_b = {"full_attention": _masks(allow_b, dtype, attn), "linear_attention": b_real.to(dtype)}
-    rope_s, rope_b = base.rotary_emb(h_s, s_pos[None].expand(3, -1, -1)), base.rotary_emb(h_b, b_pos[None].expand(3, -1, -1))
+    has_grad = torch.is_grad_enabled() and any(p.requires_grad for p in base.parameters())
+    with torch.set_grad_enabled(has_grad):
+        device, (Ls, Lb) = s_ids.device, (s_ids.shape[1], b_ids.shape[1])
+        h_s = base.embed_tokens(s_ids) * s_real[..., None]; h_b = base.embed_tokens(b_ids) * b_real[..., None]
+        dtype, attn = h_s.dtype, base.config._attn_implementation
+        # attention: a state token sees the real state tokens up to itself; a branch token its record's real state and its
+        # own branch so far; a padded query keeps its diagonal so no softmax row is empty (its output is zeroed or unused)
+        causal = lambda n: torch.ones(n, n, dtype=torch.bool, device=device).tril()
+        eye = lambda n: torch.eye(n, dtype=torch.bool, device=device)
+        # States without padding (one per micro-batch, or all of one length) need no state mask under SDPA: None makes it
+        # causal (is_causal), the flash kernel's case. A 64k-token state's explicit mask would be 4 GB, kept for the whole
+        # backward, and would rule the flash kernel out.
+        plain = attn == "sdpa" and bool(s_real.all())
+        allow_b = torch.cat([s_real[owner][:, None, :].expand(-1, Lb, -1), (causal(Lb)[None] & b_real[:, None, :]) | eye(Lb)[None]], -1)
+        masks_s = {"full_attention": None if plain else _masks((causal(Ls)[None] & s_real[:, None, :]) | eye(Ls)[None], dtype, attn), "linear_attention": s_real.to(dtype)}
+        masks_b = {"full_attention": _masks(allow_b, dtype, attn), "linear_attention": b_real.to(dtype)}
+        rope_s, rope_b = base.rotary_emb(h_s, s_pos[None].expand(3, -1, -1)), base.rotary_emb(h_b, b_pos[None].expand(3, -1, -1))
 
-    recompute = base.gradient_checkpointing and base.training and torch.is_grad_enabled() and any(p.requires_grad for p in base.parameters())
-    mid_set = set(mid_attn_layers)
-    mids = []
-    for idx, layer in enumerate(base.layers):
-        step = _method(layer, "kev_shared_prefix_step", _step)
-        args = (h_s, h_b, (rope_s, rope_b), (masks_s[layer.block_type], masks_b[layer.block_type]), (s_pos, b_pos), s_real, owner)
-        h_s, h_b = checkpoint(step, *args, use_reentrant=False) if recompute else step(*args)
-        if idx in mid_set:
-            mids.append(h_b.float())
-    h_final = base.norm(h_b).float()
-    return (h_final, mids) if mid_attn_layers else h_final
+        recompute = base.gradient_checkpointing and base.training and has_grad
+        mid_set = set(mid_attn_layers)
+        mids = []
+        for idx, layer in enumerate(base.layers):
+            step = _method(layer, "kev_shared_prefix_step", _step)
+            args = (h_s, h_b, (rope_s, rope_b), (masks_s[layer.block_type], masks_b[layer.block_type]), (s_pos, b_pos), s_real, owner)
+            h_s, h_b = checkpoint(step, *args, use_reentrant=False) if recompute else step(*args)
+            if idx in mid_set:
+                mids.append(h_b.float())
+        h_final = base.norm(h_b).float()
+        return (h_final, mids) if mid_attn_layers else h_final
 
 
 def _step(layer, h_s, h_b, ropes, masks, positions, s_real, owner):
