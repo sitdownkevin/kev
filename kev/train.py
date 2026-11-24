@@ -717,7 +717,7 @@ def main():
     else:
         sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr, a.head_lr or a.lr], total_steps=max(steps, 1), pct_start=0.1)
     ema_tensors = init_ema(all_trainable, "cpu" if a.full_ft else dev) if a.ema_decay > 0 and not rank else None
-    lp_freeze_grad = a.lp_warmup_steps > 0 and not a.full_ft and not a.checkpointing and not a.resume
+    lp_freeze_grad = a.lp_warmup_steps > 0 and not a.full_ft and not a.resume
     if lp_freeze_grad:
         for p in backbone_params: p.requires_grad_(False)
         print(f"lp-ft: froze {len(backbone_params)} backbone tensors for first {a.lp_warmup_steps} head-warmup steps", flush=True)
@@ -776,6 +776,9 @@ def main():
             print(f"ood  step 0/{steps} acc {ood0['ood/acc']:.4f} brier {ood0['ood/brier']:.4f} nll {ood0['ood/nll']:.4f} ece {ood0['ood/ece']:.4f}{pairs_str} (n={ood0['ood/n_questions']})", flush=True)
             if sl: sl.log(ood0, step=0)
         last = time.time()
+    best_eval_nll = float("inf")
+    best_dir = Path(f"{a.out}-best")
+    latest_dir = Path(f"{a.out}-latest")
     for ep in range(a.epochs):
         rng.shuffle(reqs)
         if ep < start_epoch: continue   # the finished epochs' shuffles are replayed, so the interrupted epoch's order returns
@@ -844,6 +847,19 @@ def main():
                             pairs_str = f" pairs {ood_ev['ood/pairs_both']:.4f}" if "ood/pairs_both" in ood_ev else ""
                             print(f"ood  step {step}/{steps} acc {ood_ev['ood/acc']:.4f} brier {ood_ev['ood/brier']:.4f} nll {ood_ev['ood/nll']:.4f} ece {ood_ev['ood/ece']:.4f}{pairs_str} (n={ood_ev['ood/n_questions']})", flush=True)
                             if sl: sl.log(ood_ev, step=step)
+                        if not a.full_ft and not rank:
+                            latest_dir.mkdir(parents=True, exist_ok=True)
+                            model.lm.save_pretrained(latest_dir)
+                            meta_now = dataclasses.replace(meta, head={k: v.detach().cpu() for k, v in model.head.state_dict().items()},
+                                                           extra={"args": vars(a), "suite_sha256": suite_hash, "init_source": init_source, "step": step})
+                            finish_checkpoint(latest_dir, meta_now, tok)
+                            cur_nll = ev["eval/nll"] if eval_encoded is not None else ood_ev["ood/nll"]
+                            if cur_nll < best_eval_nll:
+                                best_eval_nll = cur_nll
+                                best_dir.mkdir(parents=True, exist_ok=True)
+                                model.lm.save_pretrained(best_dir)
+                                finish_checkpoint(best_dir, meta_now, tok)
+                                print(f"ckpt: updated {best_dir} at step {step} (best nll={best_eval_nll:.4f})", flush=True)
                     last = time.time()
                 if step == steps: break
                 if snapshots and snapshots.due(step):

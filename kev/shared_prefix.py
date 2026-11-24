@@ -127,7 +127,7 @@ def _forward(base, s_ids, s_pos, s_real, b_ids, b_pos, b_real, owner, mid_attn_l
     masks_b = {"full_attention": _masks(allow_b, dtype, attn), "linear_attention": b_real.to(dtype)}
     rope_s, rope_b = base.rotary_emb(h_s, s_pos[None].expand(3, -1, -1)), base.rotary_emb(h_b, b_pos[None].expand(3, -1, -1))
 
-    recompute = base.gradient_checkpointing and base.training and torch.is_grad_enabled()
+    recompute = base.gradient_checkpointing and base.training and torch.is_grad_enabled() and any(p.requires_grad for p in base.parameters())
     mid_set = set(mid_attn_layers)
     mids = []
     for idx, layer in enumerate(base.layers):
