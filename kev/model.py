@@ -563,8 +563,10 @@ class DecisionModel(nn.Module):
             if self.hybrid and lora_targets in ("all", "attn"):
                 # Gated DeltaNet projections (transformers 5 names, verified on Qwen3_5TextModel); the mixer's out_proj too
                 targets = targets + ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
+            # Note: Qwen3.5-0.8B-Base has exact zero-norm rows in linear_attn.in_proj_qkv, causing 0/0=NaN in peft DoRA;
+            # use_rslora=True + unlocked RMSNorm/DeltaNet provides rank-stabilized direction + safe magnitude scaling.
             cfg = LoraConfig(task_type="FEATURE_EXTRACTION", r=lora, lora_alpha=2 * lora, lora_dropout=0.05,
-                             use_dora=bool(use_dora), target_modules=targets, **extra)
+                             use_rslora=bool(use_dora), target_modules=targets, **extra)
             self.lm = get_peft_model(self.lm, cfg)
             if unlock_deltanet:
                 base = self.lm.get_base_model()
