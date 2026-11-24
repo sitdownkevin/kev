@@ -30,9 +30,11 @@ OFFICIAL_REFS = {
 OFFICIAL_TEST_REPORTS = {
     "v7-test": ("runs/locked/kev-08b-r15-ungated/summary.json", "decision"),
     "breadth-test": ("runs/fam-08b-breadthtest/report.json", "clean"),
-    "devtools-test": ("runs/r15c-08b-cand-devtest/report.json", "clean"),
+    "devtools-test (vs r15c)": ("runs/r15c-08b-cand-devtest/report.json", "clean"),
     "r3-test": ("runs/r15-08b-a-r3test/report.json", "clean"),
 }
+
+CAND_ONLY_TESTS = ["tv9-test", "hard-test", "docs-test", "longdoc-test"]
 
 
 def load_served_rows(dir_path: Path, temp_override=None):
@@ -89,6 +91,35 @@ def main():
             print(f"| breadth-dev (audited) | dev | {am_ref['acc']:.4f} | {am_ref['brier']:.4f} | {am_ref['ece']:.4f} | "
                   f"**{am_cand['acc']:.4f}** | **{am_cand['brier']:.4f}** | **{am_cand['ece']:.4f}** | "
                   f"`{ab['micro_acc_delta']:+.4f}` [`{ab['ci95'][0]:+.4f}`, `{ab['ci95'][1]:+.4f}`] |")
+
+    for label, (rep_rel, subkey) in OFFICIAL_TEST_REPORTS.items():
+        rep_path = ROOT / rep_rel
+        if not rep_path.exists():
+            continue
+        rep_data = json.loads(rep_path.read_text())
+        ref_m = rep_data["suites"][subkey]["clean"] if subkey != "clean" else rep_data["clean"]
+        if a.self_check:
+            print(f"| {label} | ref-test | {ref_m['acc']:.4f} | {ref_m['brier']:.4f} | {ref_m['ece']:.4f} | - | - | - | n={ref_m['n']} |")
+            continue
+        cand_key = label.split(" ")[0]
+        cand_rep_path = ROOT / f"{a.cand_prefix}-{cand_key}" / "report.json"
+        if not cand_rep_path.exists():
+            continue
+        cand_m = json.loads(cand_rep_path.read_text())["clean"]
+        d_acc = cand_m["acc"] - ref_m["acc"]
+        print(f"| {label} | test | {ref_m['acc']:.4f} | {ref_m['brier']:.4f} | {ref_m['ece']:.4f} | "
+              f"**{cand_m['acc']:.4f}** | **{cand_m['brier']:.4f}** | **{cand_m['ece']:.4f}** | "
+              f"`{d_acc:+.4f}` (report-only ref) |")
+
+    if not a.self_check:
+        for cand_key in CAND_ONLY_TESTS:
+            cand_rep_path = ROOT / f"{a.cand_prefix}-{cand_key}" / "report.json"
+            if not cand_rep_path.exists():
+                continue
+            cand_m = json.loads(cand_rep_path.read_text())["clean"]
+            print(f"| {cand_key} | test | — | — | — | "
+                  f"**{cand_m['acc']:.4f}** | **{cand_m['brier']:.4f}** | **{cand_m['ece']:.4f}** | "
+                  f"n={cand_m['n']} (new locked test) |")
 
 
 if __name__ == "__main__":
