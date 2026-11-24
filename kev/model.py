@@ -72,6 +72,13 @@ def is_hybrid(config):
     return "linear_attention" in set(getattr(config, "layer_types", None) or [])
 
 
+def is_unlocked_deltanet_param(name: str) -> bool:
+    """Small recurrent-dynamics, short-conv, and RMSNorm parameters frozen by standard LoRA on Qwen3.5 (~0.64M params on 0.8B)."""
+    if "lora_" in name or "embed_tokens" in name:
+        return False
+    return name == "norm.weight" or any(k in name for k in (".A_log", ".dt_bias", ".conv1d.", ".q_norm.", ".k_norm.", "layernorm.", ".norm."))
+
+
 _SPECIAL_RE = re.compile(r"<\|([A-Za-z0-9_]+)\|>")
 
 
@@ -408,8 +415,8 @@ def probs_one(model, enc, prefix, keep):
 
 
 class DecisionModel(nn.Module):
-    def __init__(self, name, tok, device, lora=None, revision=None, attn=None, head_dim=256, head_type="pointer", option_isolation=False, special_embeddings=False, lora_targets="all", dtype=torch.float32,
-                 weights=None, direct_load=False):
+    def __init__(self, name, tok, device, lora=None, revision=None, attn=None, head_dim=256, head_type="pointer", option_isolation=False, special_embeddings=False, lora_targets="all",
+                 use_dora=False, unlock_deltanet=False, dtype=torch.float32, weights=None, direct_load=False):
         """weights: a full-weight checkpoint directory whose saved backbone replaces the base's (kev.checkpoint's loader rule).
         direct_load: load the backbone straight onto `device` (transformers device_map) instead of staging it in host memory;
         full-weight training on several GPUs in one container needs it (N processes x a 51 GB checkpoint otherwise). Off by
@@ -418,6 +425,8 @@ class DecisionModel(nn.Module):
         if head_type not in ("pointer", "hybrid"):
             raise ValueError(f"unknown head_type {head_type!r}")
         self.head_type = head_type
+        self.use_dora = bool(use_dora)
+        self.unlock_deltanet = bool(unlock_deltanet)
         # backbone only (no vocab head): we never generate text; tied embed_tokens stays in self.lm.
         # eager on MPS/CPU (known-good with our float 4D mask); SDPA on CUDA (accepts arbitrary additive masks).
         attn = attn or ("sdpa" if str(device).startswith("cuda") else "eager")
@@ -444,8 +453,14 @@ class DecisionModel(nn.Module):
             if self.hybrid and lora_targets in ("all", "attn"):
                 # Gated DeltaNet projections (transformers 5 names, verified on Qwen3_5TextModel); the mixer's out_proj too
                 targets = targets + ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
-            cfg = LoraConfig(task_type="FEATURE_EXTRACTION", r=lora, lora_alpha=2 * lora, lora_dropout=0.05, target_modules=targets, **extra)
+            cfg = LoraConfig(task_type="FEATURE_EXTRACTION", r=lora, lora_alpha=2 * lora, lora_dropout=0.05,
+                             use_dora=bool(use_dora), target_modules=targets, **extra)
             self.lm = get_peft_model(self.lm, cfg)
+            if unlock_deltanet:
+                base = self.lm.get_base_model()
+                for n, p in base.named_parameters():
+                    if is_unlocked_deltanet_param(n):
+                        p.requires_grad_(True)
         if head_type == "hybrid":
             cb = candidate_codebook(tok)
             self.head = HybridDecisionHead(self.lm.config.hidden_size, dp=head_dim, code_ids=cb["code_ids"],
@@ -458,6 +473,30 @@ class DecisionModel(nn.Module):
     def embed_weight(self):
         base = self.lm.get_base_model() if hasattr(self.lm, "get_base_model") else self.lm
         return base.embed_tokens.weight
+
+    def extra_backbone_state(self):
+        if not self.unlock_deltanet:
+            return None
+        base = self.lm.get_base_model() if hasattr(self.lm, "get_base_model") else self.lm
+        return {n: p.detach().to("cpu", dtype=torch.float32, copy=True)
+                for n, p in base.named_parameters() if is_unlocked_deltanet_param(n)}
+
+    def load_extra_backbone_state(self, state, scale=1.0):
+        if not state:
+            return 0
+        base = self.lm.get_base_model() if hasattr(self.lm, "get_base_model") else self.lm
+        params = dict(base.named_parameters())
+        for n, saved in state.items():
+            if n not in params:
+                raise ValueError(f"extra backbone tensor {n!r} missing from model")
+            p = params[n]
+            with torch.no_grad():
+                if scale == 1.0:
+                    p.copy_(saved.to(device=p.device, dtype=p.dtype))
+                else:
+                    orig = p.float()
+                    p.copy_((orig + scale * (saved.to(device=orig.device, dtype=torch.float32) - orig)).to(p.dtype))
+        return len(state)
 
     backend = "torch"           # kev.mlx_model.MLXDecisionModel is the other implementation of this scoring interface
     graphs = None               # kev.cuda_graphs.CudaGraphs for the serving passes of a hybrid backbone on CUDA (LoadOptions.cuda_graphs)

@@ -145,10 +145,35 @@ class Variant:
     source: str
     permuted: tuple | None = None   # (encoding under the other order, perms from permuted_copy)
     share: float = 1.0              # the part of its variant this is, when --row_budget split the variant's questions (row_passes)
+    pair_id: str | None = None
+    sibling: str | None = None
+    none_role: str | None = None    # "present" or "absent" for none_pair siblings
 
     @property
     def tokens(self):
         return len(self.enc["ids"]) + (len(self.permuted[0]["ids"]) if self.permuted else 0)
+
+
+def shuffle_with_pairs(reqs, rng, keep_pairs=False):
+    if not keep_pairs:
+        rng.shuffle(reqs)
+        return
+    by_pair, groups = {}, []
+    for r in reqs:
+        pid = (r.get("_meta") or {}).get("pair_id")
+        if pid:
+            if pid not in by_pair:
+                grp = []
+                by_pair[pid] = grp
+                groups.append(grp)
+            by_pair[pid].append(r)
+        else:
+            groups.append([r])
+    for grp in groups:
+        if len(grp) > 1:
+            rng.shuffle(grp)
+    rng.shuffle(groups)
+    reqs[:] = [r for grp in groups for r in grp]
 
 
 def shape(enc):
@@ -226,12 +251,20 @@ def microbatch_plan(reqs, a, world, rank, pairs=None, shapes=None):
         m = math.ceil(len(step) / (world * a.batch))   # micro-batches per rank: accum, fewer in a short last step
         step += step[:max(0, world * m - len(step))]    # so no micro-batch is empty; the repeats count in len(step), the
                                                          # step's loss normaliser, as rank_share's do in the plain path
-        runs = balanced_runs(sorted(step, key=lambda r: cost([r]), reverse=True), world * m, cost)
+        if a.pair_w > 0:
+            pcost = {}
+            for r in step:
+                pid = (r.get("_meta") or {}).get("pair_id")
+                if pid: pcost[pid] = max(pcost.get(pid, 0), cost([r]))
+            key_fn = lambda r: (pcost.get((r.get("_meta") or {}).get("pair_id"), cost([r])), (r.get("_meta") or {}).get("pair_id") or "")
+        else:
+            key_fn = lambda r: cost([r])
+        runs = balanced_runs(sorted(step, key=key_fn, reverse=True), world * m, cost)
         while ceiling and max(map(cost, runs)) > ceiling:   # ends: world * m runs of one record each are all within it
             m += 1
             # a step with fewer records than runs (a short last step) repeats its cheapest, counted like the fill above
             step += sorted(step, key=lambda r: cost([r]))[:max(0, world * m - len(step))]
-            runs = balanced_runs(sorted(step, key=lambda r: cost([r]), reverse=True), world * m, cost)
+            runs = balanced_runs(sorted(step, key=key_fn, reverse=True), world * m, cost)
         runs = sorted(runs, key=cost, reverse=True)
         plan += [(runs[k * world + rank], len(step), k == m - 1) for k in range(m)]
     return plan
@@ -294,8 +327,13 @@ def record_variants(req, a, epoch, pairs=None):
     none option / distractor per epoch) and its none-pair siblings. pairs None: a record draws its none pair from its own
     item stream with probability --p_none_pair (every recipe before --none_pair_max_state); otherwise exactly the records
     in pairs (by id(), none_pairs) get theirs. encode_batch trains them; plan_shapes measures them."""
+    pid = (req.get("_meta") or {}).get("pair_id")
     item_rng = random.Random(source_seed(a.seed, f"{epoch}:{req['_meta']['id']}"))
-    variants = [augment(req, item_rng, p_none=a.p_none, p_none_distract=a.p_none_distract, p_distract=a.p_distract)]
+    if a.pair_w > 0 and pid:
+        aug_rng = random.Random(source_seed(a.seed, f"{epoch}:pair:{pid}"))
+        variants = [augment(req, aug_rng, p_none=0.0, p_none_distract=a.p_none_distract, p_distract=a.p_distract)]
+    else:
+        variants = [augment(req, item_rng, p_none=a.p_none, p_none_distract=a.p_none_distract, p_distract=a.p_distract)]
     if pairs is None:
         if a.p_none_pair > 0 and item_rng.random() < a.p_none_pair:
             variants += none_pair(req, item_rng)
@@ -324,26 +362,91 @@ def encode_batch(model, tok, a, chunk, epoch, pairs=None):
     out, c = [], training_context(a.max_state)
     limits = {"max_state": c["max_state"], "max_branch": c["max_branch"]}
     for req in chunk:
+        meta = req.get("_meta") or {}
         variants, item_rng = record_variants(req, a, epoch, pairs)
-        for v in variants:
+        for v_idx, v in enumerate(variants):
             rec = materialize(v)
             enc = model.encode(tok, rec, strict=True, **limits)
             if len(enc["ids"]) > c["max_packed"]:
                 raise ValueError(f"training request exceeds {c['max_packed']} packed tokens")
             parts = question_parts(enc, a.row_budget, a.shared_prefix)
+            none_role = "present" if (len(variants) == 3 and v_idx == 1) else ("absent" if (len(variants) == 3 and v_idx == 2) else None)
             for part in parts:   # one part unless --row_budget splits a record whose rows do not fit one pass
                 sub = rec if len(parts) == 1 else {**rec, "questions": [rec["questions"][q] for q in part]}
-                out.append(Variant(sub, enc if sub is rec else model.encode(tok, sub, strict=True, **limits), req["_meta"]["id"], req["_meta"]["source"],
-                                   share=len(part) / len(rec["questions"])))
+                out.append(Variant(sub, enc if sub is rec else model.encode(tok, sub, strict=True, **limits), meta["id"], meta["source"],
+                                   share=len(part) / len(rec["questions"]),
+                                   pair_id=meta.get("pair_id") if v_idx == 0 and len(parts) == 1 else None,
+                                   sibling=meta.get("sibling") if v_idx == 0 and len(parts) == 1 else None,
+                                   none_role=none_role if len(parts) == 1 else None))
         if a.perm_kl > 0 and item_rng.random() < a.perm_frac and any(q["qtype"] == "choice" and len(q["options"]) >= 3 for q in rec["questions"]):
             rec2, perms = permuted_copy(rec, item_rng)
             out[-1].permuted = (model.encode(tok, rec2, strict=True, **limits), perms)
     return out
 
 
+def counterfactual_pair_terms(batch, logits_b, a, dev):
+    """Bias-canceling counterfactual log-odds margin on flip pairs + bounded JSD invariance on filler pairs + none_pair log-odds margin."""
+    total, n_terms = 0.0, 0
+    by_pid = {}
+    by_none = {}
+    for v, logits in zip(batch, logits_b):
+        if v.pair_id and v.none_role is None:
+            by_pid.setdefault(v.pair_id, []).append((v, logits))
+        elif v.none_role in ("present", "absent"):
+            by_none.setdefault(v.request_id, {})[v.none_role] = (v, logits)
+
+    for grp in by_pid.values():
+        if len(grp) != 2 or grp[0][0].request_id == grp[1][0].request_id:
+            continue
+        (va, la), (vb, lb) = grp
+        qb_map = {q["qid"]: (q, z.float()) for q, z in zip(vb.rec["questions"], lb)}
+        for qa, za_raw in zip(va.rec["questions"], la):
+            if qa["qid"] not in qb_map or qa.get("target") is not None:
+                continue
+            qb, zb = qb_map[qa["qid"]]
+            if qb.get("target") is not None:
+                continue
+            za = za_raw.float()
+            ka, kb = qa["keys"][qa["label"]], qb["keys"][qb["label"]]
+            if ka != kb and ka in qb["keys"] and kb in qa["keys"]:
+                lpa, lpb = F.log_softmax(za, -1), F.log_softmax(zb, -1)
+                delta = (lpa[qa["keys"].index(ka)] - lpa[qa["keys"].index(kb)]) + (lpb[qb["keys"].index(kb)] - lpb[qb["keys"].index(ka)])
+                total = total + F.softplus(a.pair_margin - 0.5 * delta)
+                n_terms += 1
+            elif ka == kb and set(qa["keys"]) == set(qb["keys"]):
+                lpa = F.log_softmax(za, -1)
+                idx_b = torch.tensor([qb["keys"].index(k) for k in qa["keys"]], device=dev, dtype=torch.long)
+                lpb = F.log_softmax(zb, -1)[idx_b]
+                m_lp = torch.logaddexp(lpa, lpb) - math.log(2.0)
+                jsd = 0.5 * (F.kl_div(m_lp, lpa, log_target=True, reduction="sum") + F.kl_div(m_lp, lpb, log_target=True, reduction="sum"))
+                total = total + 2.0 * jsd
+                n_terms += 1
+
+    for d in by_none.values():
+        if "present" not in d or "absent" not in d:
+            continue
+        (vp, lp_list), (va, la_list) = d["present"], d["absent"]
+        if len(lp_list) != 1 or len(la_list) != 1:
+            continue
+        qp, zp = vp.rec["questions"][0], lp_list[0].float()
+        qa, za = va.rec["questions"][0], la_list[0].float()
+        nk = qa["keys"][qa["label"]]
+        shared = [k for k in qa["keys"] if k != nk and k in qp["keys"]]
+        if nk in qp["keys"] and shared:
+            ip_nk = qp["keys"].index(nk)
+            ia_nk = qa["keys"].index(nk)
+            ip_sh = torch.tensor([qp["keys"].index(k) for k in shared], device=dev, dtype=torch.long)
+            ia_sh = torch.tensor([qa["keys"].index(k) for k in shared], device=dev, dtype=torch.long)
+            delta_none = (za[ia_nk] - torch.logsumexp(za[ia_sh], dim=0)) - (zp[ip_nk] - torch.logsumexp(zp[ip_sh], dim=0))
+            total = total + F.softplus(a.none_margin - 0.5 * delta_none)
+            n_terms += 1
+
+    return total, n_terms
+
+
 def batch_loss(model, a, batch, dev, anchors, anchor_sources, autocast):
     """Forward the variants and sum the loss terms: mean question loss per variant, the anchor KL per anchored variant,
-    the permutation KL per permuted variant. Returns (loss, terms) with the summed term values for logging."""
+    the permutation KL per permuted variant, plus optional counterfactual pair/none losses."""
     terms = Counter()
     permuted = [v for v in batch if v.permuted]
     with autocast:
@@ -362,6 +465,12 @@ def batch_loss(model, a, batch, dev, anchors, anchor_sources, autocast):
         logits = logits_b[batch.index(v)]
         kls = [permutation_kl(z1.float(), z2.float(), perm, dev) for z1, z2, perm in zip(logits, logits2, v.permuted[1]) if perm is not None]
         kl = sum(kls) / len(kls); loss = loss + a.perm_kl * kl; terms["kl"] += kl.item(); terms["kl_n"] += 1
+    if a.pair_w > 0:
+        p_loss, p_n = counterfactual_pair_terms(batch, logits_b, a, dev)
+        if p_n > 0:
+            loss = loss + a.pair_w * p_loss
+            terms["pair"] += float(p_loss.item())
+            terms["pair_n"] += p_n
     if not torch.isfinite(loss):
         raise ValueError("non-finite training loss")
     return loss, terms
@@ -398,6 +507,11 @@ def parse_args():
     ap.add_argument("--special_embeddings", type=int, choices=[0, 1], default=0, help="also train the embeddings of the 5 delimiter tokens")
     ap.add_argument("--head_dim", type=int, default=256, help="pointer head dimension")
     ap.add_argument("--head_type", choices=["pointer", "hybrid"], default="pointer", help="readout architecture: pointer or hybrid verbalizer-pointer")
+    ap.add_argument("--use_dora", type=int, choices=[0, 1], default=0, help="enable weight-decomposed LoRA (DoRA)")
+    ap.add_argument("--unlock_deltanet", type=int, choices=[0, 1], default=0, help="unfreeze Gated DeltaNet A_log, dt_bias, conv1d, and RMSNorm parameters")
+    ap.add_argument("--pair_w", type=float, default=0.0, help="weight of counterfactual log-odds flip margin, JSD invariance, and none_pair margin")
+    ap.add_argument("--pair_margin", type=float, default=2.5, help="target counterfactual half-log-odds margin (in nats)")
+    ap.add_argument("--none_margin", type=float, default=2.0, help="target none_pair half-log-odds margin (in nats)")
     ap.add_argument("--lp_warmup_steps", type=int, default=0, help="LP-FT head-only warmup steps before unfreezing backbone/LoRA")
     ap.add_argument("--ema_decay", type=float, default=0.0, help="EMA decay over trainable parameters (e.g. 0.998; 0 disables)")
     ap.add_argument("--ood_suite", default="", help="optional frozen OOD suite directory evaluated periodically on clean knowable development rows")
@@ -660,6 +774,7 @@ def main():
     tok = load_tokenizer(a.base, revision=revision)
     model = DecisionModel(a.base, tok, dev, lora=None if a.full_ft else a.lora, revision=revision, head_dim=a.head_dim,
                           head_type=a.head_type, lora_targets=a.lora_targets,
+                          use_dora=bool(a.use_dora) and not a.full_ft, unlock_deltanet=bool(a.unlock_deltanet) and not a.full_ft,
                           option_isolation=bool(a.option_isolation), special_embeddings=bool(a.special_embeddings),
                           dtype=torch.bfloat16 if a.weights_dtype == "bf16" else torch.float32, direct_load=bool(a.full_ft))
     if a.checkpointing:
@@ -667,6 +782,7 @@ def main():
     model.lm.config.use_cache = False
     # what this run will save as head.pt; also the architecture a warm start must match
     meta = Meta(base=a.base, base_revision=revision, lora=0 if a.full_ft else a.lora, head_dim=a.head_dim, head_type=a.head_type,
+                use_dora=bool(a.use_dora) and not a.full_ft, unlock_deltanet=bool(a.unlock_deltanet) and not a.full_ft,
                 option_isolation=bool(a.option_isolation),
                 special_embeddings=bool(a.special_embeddings), weights_dtype=a.weights_dtype, holdout=holdout, weights="full" if a.full_ft else "lora")
     init_source = None
@@ -780,7 +896,7 @@ def main():
     best_dir = Path(f"{a.out}-best")
     latest_dir = Path(f"{a.out}-latest")
     for ep in range(a.epochs):
-        rng.shuffle(reqs)
+        shuffle_with_pairs(reqs, rng, keep_pairs=(a.pair_w > 0))
         if ep < start_epoch: continue   # the finished epochs' shuffles are replayed, so the interrupted epoch's order returns
         pairs = none_pairs(a, reqs, ep, state_tokens) if a.none_pair_max_state is not None else None
         if pairs is not None and not rank:
@@ -821,10 +937,12 @@ def main():
                     ce_loss = run['ce'] / run['n']
                     kl_loss = run['kl'] / max(run['kl_n'], 1)
                     anc_loss = run['anchor'] / max(run['anchor_n'], 1)
+                    pair_loss_val = run['pair'] / max(run['pair_n'], 1)
                     sec_per_rec = (time.time() - t0) / seen
-                    print(f"ep{ep} step {step}/{steps} loss {ce_loss:.3f} kl {kl_loss:.3f} anchor {anc_loss:.3f} {sec_per_rec:.3f}s/rec", flush=True)
+                    p_str = f" pair {pair_loss_val:.3f}" if a.pair_w > 0 else ""
+                    print(f"ep{ep} step {step}/{steps} loss {ce_loss:.3f}{p_str} kl {kl_loss:.3f} anchor {anc_loss:.3f} {sec_per_rec:.3f}s/rec", flush=True)
                     if sl:
-                        sl.log({
+                        log_d = {
                             "train/loss": ce_loss,
                             "train/lr": sched.get_last_lr()[0],
                             "train/head_lr": sched.get_last_lr()[-1],
@@ -832,7 +950,10 @@ def main():
                             "train/sec_per_rec": sec_per_rec,
                             "train/tokens_seen": tokens_seen,
                             "train/epoch": ep + (mb + 1) / len(plan),
-                        }, step=step)
+                        }
+                        if a.pair_w > 0:
+                            log_d["train/pair_loss"] = pair_loss_val
+                        sl.log(log_d, step=step)
                     run = Counter()
                 if (eval_encoded is not None or ood_encoded is not None) and a.eval_every > 0 and (step % a.eval_every == 0 or step == steps):
                     with ema_scope(all_trainable, ema_tensors):
@@ -851,6 +972,7 @@ def main():
                             latest_dir.mkdir(parents=True, exist_ok=True)
                             model.lm.save_pretrained(latest_dir)
                             meta_now = dataclasses.replace(meta, head={k: v.detach().cpu() for k, v in model.head.state_dict().items()},
+                                                           backbone_extra=model.extra_backbone_state(),
                                                            extra={"args": vars(a), "suite_sha256": suite_hash, "init_source": init_source, "step": step})
                             finish_checkpoint(latest_dir, meta_now, tok)
                             cur_nll = ev["eval/nll"] if eval_encoded is not None else ood_ev["ood/nll"]
@@ -900,7 +1022,9 @@ def main():
     if rank: return
     backbone_seconds = time.time() - t0 - wall
     shutil.rmtree(resume_dir, ignore_errors=True)   # the checkpoint supersedes it
-    meta.head, meta.extra = model.head.state_dict(), {"args": vars(a), "suite_sha256": suite_hash, "init_source": init_source}
+    meta.head = model.head.state_dict()
+    meta.backbone_extra = model.extra_backbone_state()
+    meta.extra = {"args": vars(a), "suite_sha256": suite_hash, "init_source": init_source}
     finish_checkpoint(a.out, meta, tok)
     write_json(out_dir / "training_metrics.json", {"wall_seconds": wall, "records_seen": round(seen),
                "requested_records": a.epochs * len(reqs), "truncated_records": 0, "rejected_records": 0,

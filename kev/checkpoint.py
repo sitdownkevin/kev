@@ -56,6 +56,9 @@ class Meta:
     lora: int = 0
     head_dim: int = 256
     head_type: str = "pointer"     # "pointer": standard PointerHead; "hybrid": HybridDecisionHead (lm_head + multi-layer span pointer + ordinal link)
+    use_dora: bool = False
+    unlock_deltanet: bool = False
+    backbone_extra: dict | None = None
     option_isolation: bool = False
     special_embeddings: bool = False
     weights_dtype: str = "fp32"
@@ -64,7 +67,8 @@ class Meta:
     weights: str = "lora"          # "lora": an adapter on the base; "full": the whole backbone is in the checkpoint (kev.train --full_ft)
     extra: dict = field(default_factory=dict)
 
-    KNOWN = ("base", "head", "base_revision", "lora", "head_dim", "head_type", "option_isolation", "special_embeddings", "weights_dtype", "temperature", "holdout", "weights")
+    KNOWN = ("base", "head", "base_revision", "lora", "head_dim", "head_type", "use_dora", "unlock_deltanet", "backbone_extra",
+             "option_isolation", "special_embeddings", "weights_dtype", "temperature", "holdout", "weights")
 
     @classmethod
     def from_dict(cls, d):
@@ -303,7 +307,8 @@ class Checkpoint:
             dtype, merge = torch.bfloat16, merge and bool(opts.fused)
         merge = merge and not self.adapter_config().get("trainable_token_indices")   # token-trained adapters stay unmerged
         m = DecisionModel(meta.base, tok, device, lora=None, revision=meta.base_revision, head_dim=meta.head_dim,
-                          head_type=meta.head_type, option_isolation=meta.option_isolation, dtype=dtype, attn=opts.attn)
+                          head_type=meta.head_type, use_dora=meta.use_dora, unlock_deltanet=meta.unlock_deltanet,
+                          option_isolation=meta.option_isolation, dtype=dtype, attn=opts.attn)
         m.lm = PeftModel.from_pretrained(m.lm, self.path, torch_device=str(device)).to(device)   # trainable token embeddings, if any, live in the adapter
         if opts.lora_scale != 1:
             for module in m.lm.modules():
@@ -311,10 +316,11 @@ class Checkpoint:
                     for k in module.scaling: module.scaling[k] *= opts.lora_scale
             m.lora_scale = opts.lora_scale
         if merge: m.lm = m.lm.merge_and_unload()     # W += delta: fp32 math, one rounding (see LoadOptions.merge)
+        m.load_extra_backbone_state(meta.backbone_extra, scale=opts.lora_scale)
         if dtype != torch.float32: m.lm = m.lm.to(dtype)
         return m, merge
 
-    COMPAT_FIELDS = ("base", "base_revision", "lora", "head_dim", "head_type", "option_isolation", "special_embeddings", "weights")
+    COMPAT_FIELDS = ("base", "base_revision", "lora", "head_dim", "head_type", "use_dora", "unlock_deltanet", "option_isolation", "special_embeddings", "weights")
 
     def warm_start(self, model, ours):
         """Delta training: load this checkpoint's weights (adapter, or full backbone) and pointer head into `model` (a fresh
@@ -327,6 +333,7 @@ class Checkpoint:
             if theirs != mine and not (name == "base_revision" and None in (theirs, mine)):
                 raise ValueError(f"--init_from {self.path}: {name} is {theirs!r} there and {mine!r} here")
         tensors = self._load_backbone_into(model.lm) if self.full else self._load_adapter_into(model.lm)
+        tensors += model.load_extra_backbone_state(self.meta.backbone_extra)
         model.head.load_state_dict(self.meta.head)
         return {"init_from": self.requested, "resolved": self.path, "weights_sha256": self.weights_sha256(),
                 "head_sha256": digest(self.file("head.pt")), "tensors": tensors}
