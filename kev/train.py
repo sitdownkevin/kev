@@ -624,6 +624,7 @@ def parse_args():
     ap.add_argument("--swanlab_run", default="", help="SwanLab experiment name (default: basename of --out)")
     ap.add_argument("--eval_every", type=int, default=0, help="run development-split evaluation every N optimizer steps (0 = disabled)")
     ap.add_argument("--eval_max_records", type=int, default=0, help="cap periodic eval to a deterministic subsample of N records (0 = full development split)")
+    ap.add_argument("--lora_save_steps", default="", help="comma-separated optimizer steps at which to save EMA LoRA trajectory checkpoints (<out>-step<N>)")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     if a.shared_prefix is None: a.shared_prefix = a.full_ft
@@ -964,6 +965,7 @@ def main():
     best_eval_nll = float("inf")
     best_dir = Path(f"{a.out}-best")
     latest_dir = Path(f"{a.out}-latest")
+    lora_save_set = {int(x) for x in a.lora_save_steps.split(",") if x.strip()} if a.lora_save_steps else set()
     for ep in range(a.epochs):
         shuffle_with_pairs(reqs, rng, keep_pairs=(a.pair_w > 0))
         if ep < start_epoch: continue   # the finished epochs' shuffles are replayed, so the interrupted epoch's order returns
@@ -997,6 +999,16 @@ def main():
                 sched.step(); opt.zero_grad(); step += 1
                 if ema_tensors is not None:
                     update_ema(all_trainable, ema_tensors, a.ema_decay, step)
+                if step in lora_save_set and not a.full_ft and not rank:
+                    with ema_scope(all_trainable, ema_tensors):
+                        snap_d = Path(f"{a.out}-step{step}")
+                        snap_d.mkdir(parents=True, exist_ok=True)
+                        model.lm.save_pretrained(snap_d)
+                        meta_s = dataclasses.replace(meta, head={k: v.detach().cpu() for k, v in model.head.state_dict().items()},
+                                                     backbone_extra=model.extra_backbone_state(),
+                                                     extra={"args": vars(a), "suite_sha256": suite_hash, "init_source": init_source, "step": step, "ema": bool(ema_tensors)})
+                        finish_checkpoint(snap_d, meta_s, tok)
+                        print(f"ckpt: saved trajectory snapshot {snap_d} at step {step}", flush=True)
                 if lp_freeze_grad and step == a.lp_warmup_steps:
                     for p in backbone_params: p.requires_grad_(True)
                     print(f"lp-ft: unfroze backbone parameters at step {step}/{steps}", flush=True)

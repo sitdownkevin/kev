@@ -82,7 +82,11 @@ def make_exact_rank_sum_lora(ckpt_a: Path, ckpt_b: Path, w: float, out_dir: Path
     m_out.lora = r_sum
     m_out.use_dora = False
     m_out.unlock_deltanet = bool(ma.unlock_deltanet or mb.unlock_deltanet)
-    m_out.head = {k: (w * ma.head[k].float() + (1.0 - w) * mb.head[k].float()).to(ma.head[k].dtype) for k in ma.head}
+    m_out.head = {
+        k: (ma.head[k].clone() if not ma.head[k].is_floating_point()
+            else (w * ma.head[k].float() + (1.0 - w) * mb.head[k].float()).to(ma.head[k].dtype))
+        for k in ma.head
+    }
     if m_out.unlock_deltanet:
         ext_a = ma.backbone_extra or base_extra
         ext_b = mb.backbone_extra or base_extra

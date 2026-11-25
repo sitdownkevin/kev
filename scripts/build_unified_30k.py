@@ -77,7 +77,12 @@ def main():
     write_jsonl(train_path, train_records)
     write_jsonl(dev_path, dev_records)
 
-    base_revs = dict(read_manifest("evals/v7/decision-v7")["base_revisions"])
+    base_revs = {
+        **dict(read_manifest("evals/v7/decision-v7")["base_revisions"]),
+        "Qwen/Qwen3.5-0.8B-Base": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+        "Qwen/Qwen3.5-4B-Base": "1001bb4d826a52d1f399e183466143f4da7b741b",
+        "Qwen/Qwen3.5-9B-Base": "68c46c4b3498877f3ef123c856ecfde50c39f404",
+    }
     manifest = {
         "version": out_dir.name,
         "partitions": ["train", "development"],

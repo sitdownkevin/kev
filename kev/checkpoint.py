@@ -242,7 +242,12 @@ class Checkpoint:
         if self.full and opts.lora_scale != 1: raise ValueError("lora_scale interpolates an adapter; a full-weight checkpoint has none")
         tok = load_tokenizer(meta.base, revision=meta.base_revision)
         m = self._load_mlx(tok, opts) if self.backend(device, opts) == "mlx" else self._load_torch(tok, device, opts)
-        m.head.load_state_dict(meta.head); m.eval()
+        missing_ok = {"code_unembed", "yn_unembed", "has_unembed"}
+        if set(m.head.state_dict()) - set(meta.head) <= missing_ok and set(meta.head) <= set(m.head.state_dict()):
+            m.head.load_state_dict(meta.head, strict=False)
+        else:
+            m.head.load_state_dict(meta.head)
+        m.eval()
         m.head.temperature = meta.temperature if opts.temperature is None else opts.temperature
         return tok, m
 

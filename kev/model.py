@@ -289,13 +289,25 @@ class HybridDecisionHead(nn.Module):
        LogitNorm cosine pointer + SwiGLU bilinear interaction;
     3. Monotonic cumulative threshold link for ordered Score questions."""
 
-    def __init__(self, d, dp=256, code_ids=(), no_yes_ids=(0, 1), n_mid_layers=0):
+    def __init__(self, d, dp=256, code_ids=(), no_yes_ids=(0, 1), n_mid_layers=0, code_unembed=None, yn_unembed=None):
         super().__init__()
         self.dp = dp
         self.scale = 1.0 / math.sqrt(dp)
         self.temperature = 1.0
+        n_codes = max(len(code_ids), 255)
         self.register_buffer("code_ids", torch.tensor(code_ids, dtype=torch.long), persistent=True)
         self.register_buffer("no_yes_ids", torch.tensor(no_yes_ids, dtype=torch.long), persistent=True)
+        self.register_buffer(
+            "code_unembed",
+            code_unembed.float() if code_unembed is not None else torch.zeros(n_codes, d, dtype=torch.float32),
+            persistent=True,
+        )
+        self.register_buffer(
+            "yn_unembed",
+            yn_unembed.float() if yn_unembed is not None else torch.zeros(2, d, dtype=torch.float32),
+            persistent=True,
+        )
+        self.register_buffer("has_unembed", torch.tensor(1 if code_unembed is not None else 0, dtype=torch.uint8), persistent=True)
 
         # 1. Multi-layer full-attention residual fusion (zero-initialized so Step 0 == final layer)
         self.n_mid_layers = n_mid_layers
@@ -339,13 +351,14 @@ class HybridDecisionHead(nn.Module):
 
     def score_question(self, h_final, h_mids, decide_pos, opt_spans, qtype, embed_weight):
         K = len(opt_spans)
-        # 1. Pretrained tied lm_head verbalizer readout on exact final-layer normalized state
+        # 1. Pretrained lm_head verbalizer readout on exact final-layer normalized state (supports untied 9B/27B & tied <=4B)
         h_dec_lm = h_final[decide_pos]  # [d]
+        use_buf = bool(self.has_unembed.item())
         c_ids = self.code_ids[:K]
-        e_codes = F.embedding(c_ids, embed_weight).float()  # [K, d]
+        e_codes = self.code_unembed[:K].float() if use_buf else F.embedding(c_ids, embed_weight).float()  # [K, d]
         z_lm = (e_codes @ h_dec_lm) * F.softplus(self.theta_lm) - self.code_bias[:K]
         if qtype == "noul" and K == 2:
-            e_yn = F.embedding(self.no_yes_ids, embed_weight).float()  # [2, d]
+            e_yn = self.yn_unembed.float() if use_buf else F.embedding(self.no_yes_ids, embed_weight).float()  # [2, d]
             z_lm = z_lm + (e_yn @ h_dec_lm) * F.softplus(self.theta_yn) - self.yn_bias
 
         # 2. Multi-layer mixed span-pooled competitor-centered pointer readout
@@ -434,8 +447,9 @@ class SetAttentionBlock(nn.Module):
 class SetDecisionHead(HybridDecisionHead):
     """Instruction-anchored + 2-layer Permutation-Equivariant Cross-Option Set-Transformer head eliminating DeltaNet last-slot bias."""
 
-    def __init__(self, d, dp=256, code_ids=(), no_yes_ids=(0, 1), n_mid_layers=0, n_set_layers=2):
-        super().__init__(d, dp=dp, code_ids=code_ids, no_yes_ids=no_yes_ids, n_mid_layers=n_mid_layers)
+    def __init__(self, d, dp=256, code_ids=(), no_yes_ids=(0, 1), n_mid_layers=0, n_set_layers=2, code_unembed=None, yn_unembed=None):
+        super().__init__(d, dp=dp, code_ids=code_ids, no_yes_ids=no_yes_ids, n_mid_layers=n_mid_layers,
+                         code_unembed=code_unembed, yn_unembed=yn_unembed)
         self.q_instr = nn.Linear(d, dp)
         self.k_instr_ctx = nn.Linear(d, dp, bias=False)
         self.set_blocks = nn.ModuleList([SetAttentionBlock(dim=dp, n_heads=4) for _ in range(n_set_layers)])
@@ -444,13 +458,14 @@ class SetDecisionHead(HybridDecisionHead):
 
     def score_question(self, h_final, h_mids, decide_pos, opt_spans, qtype, embed_weight):
         K = len(opt_spans)
-        # 1. Pretrained tied lm_head verbalizer readout on exact final-layer normalized state
+        # 1. Pretrained lm_head verbalizer readout on exact final-layer normalized state
         h_dec_lm = h_final[decide_pos]
+        use_buf = bool(self.has_unembed.item())
         c_ids = self.code_ids[:K]
-        e_codes = F.embedding(c_ids, embed_weight).float()
+        e_codes = self.code_unembed[:K].float() if use_buf else F.embedding(c_ids, embed_weight).float()
         z_lm = (e_codes @ h_dec_lm) * F.softplus(self.theta_lm) - self.code_bias[:K]
         if qtype == "noul" and K == 2:
-            e_yn = F.embedding(self.no_yes_ids, embed_weight).float()
+            e_yn = self.yn_unembed.float() if use_buf else F.embedding(self.no_yes_ids, embed_weight).float()
             z_lm = z_lm + (e_yn @ h_dec_lm) * F.softplus(self.theta_yn) - self.yn_bias
 
         # 2. Instruction-anchored (pre-options, 0% order bias) + multi-layer span pooling + Set-Attention competitor interaction
@@ -543,7 +558,19 @@ class DecisionModel(nn.Module):
         # dtype: fp32 for training and exact evaluation; bf16 is a serving option for large backbones (8B on a 32 GB Mac)
         load = {"dtype": dtype, "attn_implementation": attn}
         if direct_load: load["device_map"] = {"": torch.cuda.current_device() if device == "cuda" else device}   # "cuda": under torchrun, this rank's GPU
-        self.lm = AutoModel.from_pretrained(weights, **load) if weights else AutoModelForCausalLM.from_pretrained(name, revision=revision, **load).model
+        code_unembed = yn_unembed = None
+        cb = candidate_codebook(tok) if head_type != "pointer" else None
+        if weights:
+            self.lm = AutoModel.from_pretrained(weights, **load)
+        else:
+            causal_lm = AutoModelForCausalLM.from_pretrained(name, revision=revision, **load)
+            if cb is not None and causal_lm.get_output_embeddings() is not None:
+                out_w = causal_lm.get_output_embeddings().weight.detach()
+                code_unembed = F.embedding(torch.tensor(cb["code_ids"], device=out_w.device, dtype=torch.long), out_w).float().cpu().clone()
+                yn_unembed = F.embedding(torch.tensor(cb["no_yes_ids"], device=out_w.device, dtype=torch.long), out_w).float().cpu().clone()
+                del out_w
+            self.lm = causal_lm.model
+            del causal_lm
         self.pad_id = pad_id(tok)
         # hybrid backbones (Qwen3.5: Gated DeltaNet layers, recurrent) cannot honour the block-causal mask, so every
         # question runs as its own causal row continuing from the state (rows_of). Attention-only backbones keep the
@@ -574,13 +601,13 @@ class DecisionModel(nn.Module):
                     if is_unlocked_deltanet_param(n):
                         p.requires_grad_(True)
         if head_type == "hybrid_set":
-            cb = candidate_codebook(tok)
             self.head = SetDecisionHead(self.lm.config.hidden_size, dp=head_dim, code_ids=cb["code_ids"],
-                                        no_yes_ids=cb["no_yes_ids"], n_mid_layers=len(self.mid_attn_layers))
+                                        no_yes_ids=cb["no_yes_ids"], n_mid_layers=len(self.mid_attn_layers),
+                                        code_unembed=code_unembed, yn_unembed=yn_unembed)
         elif head_type == "hybrid":
-            cb = candidate_codebook(tok)
             self.head = HybridDecisionHead(self.lm.config.hidden_size, dp=head_dim, code_ids=cb["code_ids"],
-                                           no_yes_ids=cb["no_yes_ids"], n_mid_layers=len(self.mid_attn_layers))
+                                           no_yes_ids=cb["no_yes_ids"], n_mid_layers=len(self.mid_attn_layers),
+                                           code_unembed=code_unembed, yn_unembed=yn_unembed)
         else:
             self.head = PointerHead(self.lm.config.hidden_size, dp=head_dim)
         self.device = device
