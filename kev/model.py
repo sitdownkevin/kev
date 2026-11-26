@@ -731,12 +731,25 @@ class DecisionModel(nn.Module):
                 replica.reorder_cache(torch.zeros(len(part), dtype=torch.long, device=self.device))
                 att = torch.cat([torch.ones((len(part), prefix_len), dtype=torch.long, device=self.device), att], 1)
                 past = {"past_key_values": replica, "use_cache": True}
-            res = self.lm(input_ids=ids, position_ids=pos, attention_mask=att, output_hidden_states=need_mids, **past)
-            h = res.last_hidden_state.float()
             if need_mids:
-                mids = [res.hidden_states[idx + 1].float() for idx in self.mid_attn_layers]
-                out += [(h[i, : len(row_ids)], [m[i, : len(row_ids)] for m in mids]) for i, (row_ids, _) in enumerate(part)]
+                base = self.lm.get_base_model() if hasattr(self.lm, "get_base_model") else self.lm
+                captured = {}
+                handles = [
+                    base.layers[idx].register_forward_hook(
+                        lambda _m, _inp, o, i=idx: captured.__setitem__(i, (o[0] if isinstance(o, tuple) else o).detach().to("cpu", dtype=torch.float32))
+                    )
+                    for idx in self.mid_attn_layers
+                ]
+                try:
+                    res = self.lm(input_ids=ids, position_ids=pos, attention_mask=att, output_hidden_states=False, **past)
+                finally:
+                    for hdl in handles:
+                        hdl.remove()
+                h = res.last_hidden_state.float()
+                out += [(h[i, : len(row_ids)], [captured[idx][i, : len(row_ids)].to(self.device) for idx in self.mid_attn_layers]) for i, (row_ids, _) in enumerate(part)]
             else:
+                res = self.lm(input_ids=ids, position_ids=pos, attention_mask=att, output_hidden_states=False, **past)
+                h = res.last_hidden_state.float()
                 out += [h[i, : len(row_ids)] for i, (row_ids, _) in enumerate(part)]
         return out
 

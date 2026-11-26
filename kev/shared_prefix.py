@@ -147,8 +147,23 @@ def _step(layer, h_s, h_b, ropes, masks, positions, s_real, owner):
     (both passes call its plain `forward`), so an FSDP2 unit is gathered once for both and checkpointing replays both."""
     prefix = Prefix()
     h_s = layer.forward(h_s, position_embeddings=ropes[0], attention_mask=masks[0], position_ids=positions[0], past_key_values=prefix)
-    prefix.branch(owner)
-    h_b = layer.forward(h_b, position_embeddings=ropes[1], attention_mask=masks[1], position_ids=positions[1], past_key_values=prefix)
+    if not torch.is_grad_enabled() and h_s.shape[1] * len(owner) > 65536 and len(owner) > 1:
+        step_q = max(1, 65536 // max(h_s.shape[1], 1))
+        cos_b, sin_b = ropes[1]
+        parts = []
+        for st in range(0, len(owner), step_q):
+            ed = min(st + step_q, len(owner))
+            sub_p = Prefix()
+            sub_p.keys, sub_p.values, sub_p.conv = prefix.keys, prefix.values, prefix.conv
+            sub_p.recurrent_states = dict(prefix.recurrent_states)
+            sub_p.branch(owner[st:ed])
+            sub_mask = masks[1][st:ed] if masks[1] is not None else None
+            parts.append(layer.forward(h_b[st:ed], position_embeddings=(cos_b[st:ed], sin_b[st:ed]),
+                                       attention_mask=sub_mask, position_ids=positions[1][st:ed], past_key_values=sub_p))
+        h_b = torch.cat(parts, dim=0)
+    else:
+        prefix.branch(owner)
+        h_b = layer.forward(h_b, position_embeddings=ropes[1], attention_mask=masks[1], position_ids=positions[1], past_key_values=prefix)
     return h_s * s_real[..., None], h_b
 
 
