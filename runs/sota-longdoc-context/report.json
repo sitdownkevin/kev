@@ -1,0 +1,1256 @@
+{
+  "suite": "evals/longdoc-v1",
+  "split": "development",
+  "systems": {
+    "Official-Kev-0.8B": {
+      "dir": "runs/r28-08b-r15-longdoc",
+      "temperature": 2.35,
+      "buckets": {
+        "4k": {
+          "all": {
+            "questions": 923,
+            "acc": 0.7205,
+            "ece": 0.1605,
+            "brier": 0.4402
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 443,
+            "acc": 0.7788,
+            "ece": 0.1277,
+            "brier": 0.3253
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.625,
+            "ece": 0.1772,
+            "brier": 0.4501
+          },
+          "cuad.governing_law": {
+            "questions": 83,
+            "acc": 1.0,
+            "ece": 0.1143,
+            "brier": 0.0257
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.7792,
+            "ece": 0.1275,
+            "brier": 0.3665
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.6667,
+            "ece": 0.2217,
+            "brier": 0.5462
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.5667,
+            "ece": 0.1361,
+            "brier": 0.583
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.7667,
+            "ece": 0.3059,
+            "brier": 0.4681
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.9333,
+            "ece": 0.4365,
+            "brier": 0.3599
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.4,
+            "ece": 0.0279,
+            "brier": 0.7737
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 443,
+            "acc": 0.7788,
+            "ece": 0.1277,
+            "brier": 0.3253
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.85,
+              "ece": 0.3775,
+              "brier": 0.4301
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.675,
+              "ece": 0.241,
+              "brier": 0.5464
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.775,
+              "ece": 0.2994,
+              "brier": 0.4278
+            }
+          }
+        },
+        "8k": {
+          "all": {
+            "questions": 933,
+            "acc": 0.6442,
+            "ece": 0.1189,
+            "brier": 0.51
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 453,
+            "acc": 0.7108,
+            "ece": 0.0661,
+            "brier": 0.4084
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.4833,
+            "ece": 0.0834,
+            "brier": 0.667
+          },
+          "cuad.governing_law": {
+            "questions": 93,
+            "acc": 1.0,
+            "ece": 0.1564,
+            "brier": 0.048
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.7125,
+            "ece": 0.0833,
+            "brier": 0.4188
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.5813,
+            "ece": 0.1802,
+            "brier": 0.6059
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.6333,
+            "ece": 0.2361,
+            "brier": 0.5816
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.5667,
+            "ece": 0.1396,
+            "brier": 0.563
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.8417,
+            "ece": 0.4233,
+            "brier": 0.4788
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.2833,
+            "ece": 0.0819,
+            "brier": 0.8002
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 453,
+            "acc": 0.7108,
+            "ece": 0.0661,
+            "brier": 0.4084
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.0763,
+              "ci95": [
+                -0.1166,
+                -0.0375
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.068,
+              "ci95": [
+                -0.1218,
+                -0.011
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.0854,
+              "ci95": [
+                -0.1376,
+                -0.0312
+              ],
+              "falls": true
+            }
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.5,
+              "ece": 0.0979,
+              "brier": 0.6182
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.425,
+              "ece": 0.054,
+              "brier": 0.6604
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.775,
+              "ece": 0.3051,
+              "brier": 0.4106
+            }
+          }
+        },
+        "16k": {
+          "all": {
+            "questions": 932,
+            "acc": 0.5676,
+            "ece": 0.0609,
+            "brier": 0.5625
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 452,
+            "acc": 0.6593,
+            "ece": 0.047,
+            "brier": 0.4285
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.4417,
+            "ece": 0.1208,
+            "brier": 0.6825
+          },
+          "cuad.governing_law": {
+            "questions": 92,
+            "acc": 1.0,
+            "ece": 0.1632,
+            "brier": 0.0479
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6375,
+            "ece": 0.0389,
+            "brier": 0.4474
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.4813,
+            "ece": 0.1148,
+            "brier": 0.6888
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.5417,
+            "ece": 0.1911,
+            "brier": 0.6447
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.5083,
+            "ece": 0.1209,
+            "brier": 0.6629
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.6667,
+            "ece": 0.3142,
+            "brier": 0.6058
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.2083,
+            "ece": 0.1408,
+            "brier": 0.8418
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 452,
+            "acc": 0.6593,
+            "ece": 0.047,
+            "brier": 0.4285
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.1529,
+              "ci95": [
+                -0.1943,
+                -0.1114
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.1195,
+              "ci95": [
+                -0.1768,
+                -0.0613
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.1854,
+              "ci95": [
+                -0.2396,
+                -0.1313
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 445,
+            "delta": -0.0517,
+            "ci95": [
+              -0.0854,
+              -0.0205
+            ],
+            "falls": true
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.475,
+              "ece": 0.0986,
+              "brier": 0.6728
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.35,
+              "ece": 0.0493,
+              "brier": 0.768
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.7,
+              "ece": 0.269,
+              "brier": 0.5477
+            }
+          }
+        },
+        "32k": {
+          "all": {
+            "questions": 934,
+            "acc": 0.5482,
+            "ece": 0.0661,
+            "brier": 0.5854
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 454,
+            "acc": 0.663,
+            "ece": 0.0551,
+            "brier": 0.4547
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.4583,
+            "ece": 0.0908,
+            "brier": 0.6788
+          },
+          "cuad.governing_law": {
+            "questions": 94,
+            "acc": 0.9681,
+            "ece": 0.2,
+            "brier": 0.1071
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6458,
+            "ece": 0.0944,
+            "brier": 0.4789
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.4396,
+            "ece": 0.0865,
+            "brier": 0.709
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.4,
+            "ece": 0.0679,
+            "brier": 0.7188
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.4167,
+            "ece": 0.0703,
+            "brier": 0.7146
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.675,
+            "ece": 0.3006,
+            "brier": 0.576
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.2667,
+            "ece": 0.1109,
+            "brier": 0.8267
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 454,
+            "acc": 0.663,
+            "ece": 0.0551,
+            "brier": 0.4547
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.1723,
+              "ci95": [
+                -0.2122,
+                -0.1312
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.1158,
+              "ci95": [
+                -0.1699,
+                -0.0619
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.2271,
+              "ci95": [
+                -0.2833,
+                -0.1729
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 447,
+            "delta": -0.0604,
+            "ci95": [
+              -0.0947,
+              -0.0254
+            ],
+            "falls": true
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.475,
+              "ece": 0.1394,
+              "brier": 0.664
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.325,
+              "ece": 0.0752,
+              "brier": 0.7816
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.45,
+              "ece": 0.0865,
+              "brier": 0.6981
+            }
+          }
+        },
+        "64k": {
+          "all": {
+            "questions": 932,
+            "acc": 0.5086,
+            "ece": 0.0382,
+            "brier": 0.6091
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 452,
+            "acc": 0.6372,
+            "ece": 0.0409,
+            "brier": 0.4679
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.4083,
+            "ece": 0.143,
+            "brier": 0.714
+          },
+          "cuad.governing_law": {
+            "questions": 92,
+            "acc": 0.9783,
+            "ece": 0.2755,
+            "brier": 0.1637
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6208,
+            "ece": 0.0203,
+            "brier": 0.4615
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.3875,
+            "ece": 0.0506,
+            "brier": 0.742
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.4167,
+            "ece": 0.084,
+            "brier": 0.7278
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.1667,
+            "ece": 0.1819,
+            "brier": 0.8078
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.6583,
+            "ece": 0.3202,
+            "brier": 0.6208
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.3083,
+            "ece": 0.0309,
+            "brier": 0.8116
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 452,
+            "acc": 0.6372,
+            "ece": 0.0409,
+            "brier": 0.4679
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.2119,
+              "ci95": [
+                -0.254,
+                -0.169
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.1416,
+              "ci95": [
+                -0.1932,
+                -0.0845
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.2792,
+              "ci95": [
+                -0.3333,
+                -0.2208
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 445,
+            "delta": -0.0787,
+            "ci95": [
+              -0.1177,
+              -0.0415
+            ],
+            "falls": true
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.2,
+              "ece": 0.1453,
+              "brier": 0.8019
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.075,
+              "ece": 0.2783,
+              "brier": 0.8426
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.225,
+              "ece": 0.1626,
+              "brier": 0.7788
+            }
+          }
+        }
+      },
+      "first_bucket_below_4k": "8k",
+      "validated_context": {
+        "margin": -0.03,
+        "reference": "8k",
+        "statistic": "cuad_paired_vs_8k lower bound (95 %)",
+        "buckets": {
+          "16k": {
+            "lower": -0.0854,
+            "within": false
+          },
+          "32k": {
+            "lower": -0.0947,
+            "within": false
+          },
+          "64k": {
+            "lower": -0.1177,
+            "within": false
+          }
+        },
+        "first_failure": "16k",
+        "validated_bucket": "8k",
+        "validated_tokens": 8192
+      }
+    },
+    "Kev-0.8B-SOTA": {
+      "dir": "runs/sota-longdoc-dev",
+      "temperature": "as returned",
+      "buckets": {
+        "4k": {
+          "all": {
+            "questions": 923,
+            "acc": 0.6891,
+            "ece": 0.1438,
+            "brier": 0.4351
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 443,
+            "acc": 0.7156,
+            "ece": 0.1061,
+            "brier": 0.3804
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.6083,
+            "ece": 0.2244,
+            "brier": 0.5657
+          },
+          "cuad.governing_law": {
+            "questions": 83,
+            "acc": 1.0,
+            "ece": 0.2174,
+            "brier": 0.0666
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6708,
+            "ece": 0.0541,
+            "brier": 0.3962
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.6646,
+            "ece": 0.184,
+            "brier": 0.4856
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.4917,
+            "ece": 0.0691,
+            "brier": 0.6116
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.775,
+            "ece": 0.3144,
+            "brier": 0.4325
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.9917,
+            "ece": 0.3295,
+            "brier": 0.168
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.4,
+            "ece": 0.1237,
+            "brier": 0.7302
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 443,
+            "acc": 0.7156,
+            "ece": 0.1061,
+            "brier": 0.3804
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.8,
+              "ece": 0.3822,
+              "brier": 0.3938
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.625,
+              "ece": 0.2575,
+              "brier": 0.5633
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.9,
+              "ece": 0.3982,
+              "brier": 0.3404
+            }
+          }
+        },
+        "8k": {
+          "all": {
+            "questions": 933,
+            "acc": 0.6699,
+            "ece": 0.1429,
+            "brier": 0.4776
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 453,
+            "acc": 0.6887,
+            "ece": 0.0775,
+            "brier": 0.4187
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.5,
+            "ece": 0.0901,
+            "brier": 0.6435
+          },
+          "cuad.governing_law": {
+            "questions": 93,
+            "acc": 0.9892,
+            "ece": 0.2437,
+            "brier": 0.0888
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6667,
+            "ece": 0.0389,
+            "brier": 0.4341
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.6521,
+            "ece": 0.2047,
+            "brier": 0.5331
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.5833,
+            "ece": 0.1822,
+            "brier": 0.6058
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.6917,
+            "ece": 0.2486,
+            "brier": 0.5176
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.9833,
+            "ece": 0.4012,
+            "brier": 0.248
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.35,
+            "ece": 0.0931,
+            "brier": 0.7612
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 453,
+            "acc": 0.6887,
+            "ece": 0.0775,
+            "brier": 0.4187
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.0192,
+              "ci95": [
+                -0.0562,
+                0.0147
+              ],
+              "falls": false
+            },
+            "cuad": {
+              "delta": -0.0268,
+              "ci95": [
+                -0.0768,
+                0.0246
+              ],
+              "falls": false
+            },
+            "synthetic": {
+              "delta": -0.0125,
+              "ci95": [
+                -0.0687,
+                0.0437
+              ],
+              "falls": false
+            }
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.725,
+              "ece": 0.3294,
+              "brier": 0.5136
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.5,
+              "ece": 0.102,
+              "brier": 0.6713
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.85,
+              "ece": 0.3964,
+              "brier": 0.3678
+            }
+          }
+        },
+        "16k": {
+          "all": {
+            "questions": 932,
+            "acc": 0.5966,
+            "ece": 0.0979,
+            "brier": 0.5313
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 452,
+            "acc": 0.6615,
+            "ece": 0.0677,
+            "brier": 0.4353
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.4333,
+            "ece": 0.0762,
+            "brier": 0.673
+          },
+          "cuad.governing_law": {
+            "questions": 92,
+            "acc": 1.0,
+            "ece": 0.2686,
+            "brier": 0.1043
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.6458,
+            "ece": 0.0254,
+            "brier": 0.4433
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.5354,
+            "ece": 0.1312,
+            "brier": 0.6217
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.475,
+            "ece": 0.1192,
+            "brier": 0.6863
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.525,
+            "ece": 0.128,
+            "brier": 0.6395
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.9167,
+            "ece": 0.4151,
+            "brier": 0.3473
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.225,
+            "ece": 0.1233,
+            "brier": 0.8135
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 452,
+            "acc": 0.6615,
+            "ece": 0.0677,
+            "brier": 0.4353
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.0925,
+              "ci95": [
+                -0.1297,
+                -0.0542
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.0541,
+              "ci95": [
+                -0.1092,
+                0.0001
+              ],
+              "falls": false
+            },
+            "synthetic": {
+              "delta": -0.1292,
+              "ci95": [
+                -0.1813,
+                -0.075
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 445,
+            "delta": -0.0225,
+            "ci95": [
+              -0.0558,
+              0.0111
+            ],
+            "falls": false
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.55,
+              "ece": 0.1641,
+              "brier": 0.6286
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.375,
+              "ece": 0.0568,
+              "brier": 0.7384
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.65,
+              "ece": 0.2411,
+              "brier": 0.5515
+            }
+          }
+        },
+        "32k": {
+          "all": {
+            "questions": 934,
+            "acc": 0.5514,
+            "ece": 0.0744,
+            "brier": 0.5627
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 454,
+            "acc": 0.6278,
+            "ece": 0.045,
+            "brier": 0.4599
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.425,
+            "ece": 0.0943,
+            "brier": 0.6732
+          },
+          "cuad.governing_law": {
+            "questions": 94,
+            "acc": 0.9681,
+            "ece": 0.2925,
+            "brier": 0.164
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.5958,
+            "ece": 0.0525,
+            "brier": 0.4691
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.4792,
+            "ece": 0.1225,
+            "brier": 0.6599
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.3833,
+            "ece": 0.0697,
+            "brier": 0.7123
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.4333,
+            "ece": 0.0807,
+            "brier": 0.7076
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.8667,
+            "ece": 0.3767,
+            "brier": 0.392
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.2333,
+            "ece": 0.1089,
+            "brier": 0.8277
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 454,
+            "acc": 0.6278,
+            "ece": 0.045,
+            "brier": 0.4599
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.1377,
+              "ci95": [
+                -0.1776,
+                -0.0987
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.0878,
+              "ci95": [
+                -0.1447,
+                -0.0333
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.1854,
+              "ci95": [
+                -0.2458,
+                -0.1292
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 447,
+            "delta": -0.0694,
+            "ci95": [
+              -0.1119,
+              -0.0284
+            ],
+            "falls": true
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.625,
+              "ece": 0.2588,
+              "brier": 0.5974
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.3,
+              "ece": 0.0607,
+              "brier": 0.783
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.375,
+              "ece": 0.1099,
+              "brier": 0.7422
+            }
+          }
+        },
+        "64k": {
+          "all": {
+            "questions": 932,
+            "acc": 0.5172,
+            "ece": 0.0647,
+            "brier": 0.5968
+          },
+          "coverage": {
+            "records": 240,
+            "answered": 240,
+            "rejected": 0
+          },
+          "cuad": {
+            "questions": 452,
+            "acc": 0.6261,
+            "ece": 0.0682,
+            "brier": 0.4868
+          },
+          "cuad.category": {
+            "questions": 120,
+            "acc": 0.425,
+            "ece": 0.0584,
+            "brier": 0.6996
+          },
+          "cuad.governing_law": {
+            "questions": 92,
+            "acc": 0.9783,
+            "ece": 0.3548,
+            "brier": 0.2241
+          },
+          "cuad.presence": {
+            "questions": 240,
+            "acc": 0.5917,
+            "ece": 0.0965,
+            "brier": 0.4812
+          },
+          "synthetic": {
+            "questions": 480,
+            "acc": 0.4146,
+            "ece": 0.0698,
+            "brier": 0.7004
+          },
+          "synthetic.absent": {
+            "questions": 120,
+            "acc": 0.35,
+            "ece": 0.0398,
+            "brier": 0.7517
+          },
+          "synthetic.detail": {
+            "questions": 120,
+            "acc": 0.3,
+            "ece": 0.0694,
+            "brier": 0.7814
+          },
+          "synthetic.locate": {
+            "questions": 120,
+            "acc": 0.8167,
+            "ece": 0.3555,
+            "brier": 0.4382
+          },
+          "synthetic.multihop": {
+            "questions": 120,
+            "acc": 0.1917,
+            "ece": 0.128,
+            "brier": 0.8302
+          },
+          "cuad.no_sft_ledgar": {
+            "questions": 452,
+            "acc": 0.6261,
+            "ece": 0.0682,
+            "brier": 0.4868
+          },
+          "vs_4k": {
+            "all": {
+              "delta": -0.1719,
+              "ci95": [
+                -0.2111,
+                -0.1317
+              ],
+              "falls": true
+            },
+            "cuad": {
+              "delta": -0.0895,
+              "ci95": [
+                -0.1403,
+                -0.0378
+              ],
+              "falls": true
+            },
+            "synthetic": {
+              "delta": -0.25,
+              "ci95": [
+                -0.3062,
+                -0.1979
+              ],
+              "falls": true
+            }
+          },
+          "cuad_paired_vs_8k": {
+            "questions": 445,
+            "delta": -0.0584,
+            "ci95": [
+              -0.0945,
+              -0.0204
+            ],
+            "falls": true
+          },
+          "synthetic.detail_by_depth": {
+            "0.1": {
+              "questions": 40,
+              "acc": 0.3,
+              "ece": 0.0855,
+              "brier": 0.791
+            },
+            "0.5": {
+              "questions": 40,
+              "acc": 0.4,
+              "ece": 0.0583,
+              "brier": 0.742
+            },
+            "0.9": {
+              "questions": 40,
+              "acc": 0.2,
+              "ece": 0.1671,
+              "brier": 0.8112
+            }
+          }
+        }
+      },
+      "first_bucket_below_4k": "16k",
+      "validated_context": {
+        "margin": -0.03,
+        "reference": "8k",
+        "statistic": "cuad_paired_vs_8k lower bound (95 %)",
+        "buckets": {
+          "16k": {
+            "lower": -0.0558,
+            "within": false
+          },
+          "32k": {
+            "lower": -0.1119,
+            "within": false
+          },
+          "64k": {
+            "lower": -0.0945,
+            "within": false
+          }
+        },
+        "first_failure": "16k",
+        "validated_bucket": "8k",
+        "validated_tokens": 8192
+      }
+    }
+  }
+}

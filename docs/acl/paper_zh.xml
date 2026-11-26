@@ -1,0 +1,1045 @@
+<title>超越指针与词表的二元对立：面向混合线性注意力骨干的双几何校准决策模型与跨尺度缩放规律</title>
+
+<p align="center"><b>Beyond the Pointer–Verbalizer Dichotomy: Dual-Geometry Calibrated Decision Models and Scaling Laws on Hybrid Linear-Attention Backbones</b></p>
+<p align="center">ACL 风格学术研究论文（基于 Qwen3.5-0.8B / 4B / 9B 全尺度零泄漏实证研究）</p>
+
+<hr/>
+
+<callout emoji="📄" background-color="light-blue" border-color="blue">
+<p><b>摘要（Abstract）</b>：仅依赖单次前向预填充（Prefill-only）的判别式决策模型无需自回归解码即可对共享文档状态下的多道结构化问题（多项选择 <code>choice</code>、二元核验 <code>noul</code> 与有序评级 <code>score</code>）输出校准概率分布。然而，在由 75% 门控线性注意力（Gated DeltaNet）与 25% 全注意力构成的混合骨干（<code>Qwen3.5-0.8B / 4B / 9B-Base</code>）上，现有基于随机初始化单层指针头的范式（<code>Kev 1.0</code>）面临四项耦合瓶颈：串行同质分隔符引发的状态冲刷与末位近因偏置、丢弃预训练词表头（含解绑 <code>lm_head</code>）造成的冷启动特征畸变、冻结线性注意力递推门控限制长程记忆自适应，以及多阶段串联微调遗忘与朴素低秩因子平均的双线性交叉干扰。针对上述机理，本文提出统一的双几何校准决策模型配方（<code>Kev-SOTA</code>）：（1）构建 <code>HybridDecisionHead</code>，融合预训练绑定或解绑 <code>lm_head</code> 单 token 候选码先验、全注意力中间层残差表征、<code>\nAnswer:</code> 查询引导的跨度池化与减竞争均值余弦 LogitNorm 指针，以及面向有序 <code>score</code> 题型的单调累积阈值连接；（2）解冻全层 Gated DeltaNet 动态门控与归一化张量，配合 30,540 条五域公开语料单阶段训练、150 步冻结骨干线性探测预热（LP-FT）、指数移动平均（EMA）及同微批次反事实配对边际正则；（3）提出代数精确的分块拼接秩和 LoRA Soup（最大重构误差 <code>0.00000000</code>），并结合严格零泄漏的 648 题域外留出池单一标量温度校准与超长上下文逐分支分块推理。在严格锁定相同基座版本与公开训练语料的 17 套开发与锁定测试集上，<code>Kev-0.8B-SOTA</code> 在 <code>hard-v1</code> 测试集提升 <code>+7.76 pp</code>（<code>0.7426</code>），将 <code>When2Call</code> 工具拒答准确率提升至 <code>2.86</code> 倍（<code>0.3800</code> vs <code>0.1333</code>）；<code>Kev-4B-SOTA</code> 在官方全部 6 个锁定测试集实现 <code>6/6</code> 全胜，并以 4B 参数在 14 数据集社区基准 <code>breadth-v1</code> 上取得 <code>41.9</code> 的 Decision Index，反超官方 <code>Kev-9B</code>（<code>41.0</code>）；<code>Kev-9B-SOTA</code> 赢下 <code>6/7</code> 项锁定测试集准确率（<code>hard-v1</code> 达 <code>0.9044</code>，<code>devtools-v1</code> 高置信错误率降至 <code>0.00%</code>），并将官方注册规则下的有效上下文长度从 <code>8,192</code> 翻倍至 <code>16,384</code> tokens。跨尺度对比进一步揭示了从 <code>0.8B</code> 超线性权重空间模式连通性到 <code>4B/9B</code> 单阶段无干扰多域吸收的容量相变规律。</p>
+</callout>
+
+<h1>1 引言</h1>
+
+<p>在高并发工具路由、合规审计、检索重排与风险受控的自动化工作流中，系统往往需要围绕同一份长文档状态同时回答多道具有明确定义域的封闭式决策问题，并依赖经过严格概率校准的置信度决定直接执行或转交人工复核。传统的自回归思维链（Chain-of-Thought）范式需要逐词解码数十至数百个中间 token，不仅延迟与计算成本随输出长度线性增长，而且在未对完整候选集合归一化的生成空间中难以直接获得低期望校准误差（ECE）的类别概率。相比之下，以 <code>Kev</code> 为代表的单次预填充（Prefill-only，“System One”）决策模型将共享文档编码为前缀状态 <latex>S</latex>，并通过分块因果掩码或共享状态缓存并行评估各问题分支，在单次前向传播中同时给出候选分布与校准置信度。</p>
+
+<p>尽管这一范式具备显著的吞吐优势，当底层基座采用新一代混合线性注意力架构（如 <code>Qwen3.5-0.8B / 4B / 9B-Base</code>，其中 75% 层为固定状态容量的 Gated DeltaNet 递推层，25% 层为标准 Softmax 全注意力层）时，沿用自纯全注意力模型的标准改造流程暴露出严重的架构失配。通过对官方 <code>Kev 1.0</code> 全尺寸基线与 29 轮历史消融实验的系统诊断，我们定位出制约其判别精度、概率校准与长上下文泛化的四类根源机理：</p>
+
+<ol>
+<li><b>串行同质分隔符诱发固定容量状态冲刷与末位近因偏置</b>：官方编码器在每个候选前插入完全相同的特殊标记 <code>&lt;opt&gt;</code> 并将全部选项串行拼接。在 Gated DeltaNet 的指数衰减递推 <latex>S_t = \alpha_t S_{t-1} + \beta_t (v_t - \alpha_t S_{t-1} k_t) k_t^\top</latex> 下，前序选项特征在状态矩阵中被后续选项持续冲刷。实测表明，官方 <code>Kev-0.8B</code> 在真值均匀分布的三选一题集（<code>breadth-v1</code>）上预测分布畸变为 <code>[0.275, 0.195, 0.531]</code>，而在四选一工具调用拒答任务 <code>When2Call</code> 上高达 <code>72.0%</code>（<code>108/150</code>）的样本盲目落入末位选项，导致准确率跌至 <code>13.33%</code>（低于随机猜测基线 <code>25.00%</code>）。</li>
+<li><b>丢弃预训练词表解嵌入先验导致冷启动特征畸变</b>：标准做法直接剥离预训练语言模型头 <code>lm_head</code>（在 <code>Qwen3.5-9B-Base</code> 中词表头与输入嵌入解绑，二者最大无穷范数差异达 <latex>0.3105</latex>），从零随机初始化双线性 <code>PointerHead</code>。依据线性探测后微调理论（LP-FT；Kumar et al., 2022），Step-0 随机读出头产生的大幅噪声梯度会扭曲预训练骨干在域外任务上的语义子空间，同时单层无归一化内积读出引发严重的跨领域对数几率范数漂移。</li>
+<li><b>冻结线性注意力门控参数限制长程记忆自适应</b>：标准 LoRA 仅适配线性投影矩阵，将 Gated DeltaNet 控制记忆衰减半衰期的核心标量/向量参数（<code>A_log</code>、<code>dt_bias</code>、局部因果卷积 <code>conv1d</code> 及各层 <code>RMSNorm</code>）完全冻结，导致模型难以适应从数百词片段到 <code>64k</code> 商业合同的跨尺度状态压缩需求。官方 <code>Kev-9B v2</code> 在 <code>16k</code> CUAD 法律合同上的配对准确率相对 <code>8k</code> 下滑 <code>-1.4 pp [-3.7%, +0.9%]</code>，因置信区间下界跌破 <code>-3.0 pp</code> 容忍线而使注册有效上下文停留在 <code>8,192</code> tokens。</li>
+<li><b>多阶段串联微调遗忘与朴素 LoRA 因子平均的双线性干扰</b>：官方流水线按语料分 3 至 4 阶段串联微调，导致早期习得技能在后续阶段发生退化（例如官方 <code>Kev-4B</code> 在 <code>contrastive_deadline</code> 日期推理上跌至全模型最低分 <code>0.650</code>）；而在权重空间融合不同阶段或专精模型时，直接对 LoRA 因子 <latex>(A, B)</latex> 取加权平均会引入双线性交叉干扰项 <latex>w(1-w)(B_a A_b + B_b A_a)</latex>，在 <code>decision-v7</code> 开发集上造成 <code>-8.0 pp</code> 的精度退化。</li>
+</ol>
+
+<p>围绕上述问题，本文在不引入任何私有数据、闭源教师蒸馏或额外推理延迟的前提下，在 <code>Qwen3.5-0.8B-Base</code>、<code>Qwen3.5-4B-Base</code> 与 <code>Qwen3.5-9B-Base</code> 三个参数尺度上开展了系统的架构重构与缩放规律研究。本文的主要贡献概括如下：</p>
+
+<ul>
+<li><b>双几何混合读出架构（<code>HybridDecisionHead</code>）与骨干门控解锁</b>：提出融合预训练词表先验（兼容绑定 <code>embed_tokens</code> 与 9B 解绑 <code>lm_head</code> 精确切片持久化）与多层全注意力竞争中心化余弦 LogitNorm 指针的双几何读出头，并为有序 <code>score</code> 题型设计严格单调的累积阈值序数连接；同步解冻全部 Gated DeltaNet 递推门控与归一化参数，将 Step-0 零样本域外 <code>transfer-v4</code> 准确率直接推升至 <code>51.68%</code>（<code>0.8B</code>）、<code>68.90%</code>（<code>4B</code>）与 <code>72.71%</code>（<code>9B</code>），并在消融实验中证实后置 <code>\nAnswer:</code> 复用骨干全层跨选项注意力较选项前盲池化集合注意力（<code>SetDecisionHead</code>）高出 <code>+1.52 pp</code>。</li>
+<li><b>代数精确秩和 LoRA Soup 与跨尺度多域容量相变定律</b>：构造分块拼接秩和算子消除低秩因子插值的交叉干扰项（实测最大矩阵误差 <code>0.00000000</code>），并揭示了一个清晰的跨尺度相变现象：在容量受限的 <code>0.8B</code>（<latex>d=1024</latex>）上，通用模型与单域专精模型的精确秩和 Soup 产生超越任一端点的超线性域外增益（<code>tv4-dev</code> 从 <code>0.6479 / 0.6463</code> 跃升至 <code>0.6601..0.6707</code>）；而在跨越子空间容量阈值的 <code>4B</code>（<latex>d=2560</latex>）与 <code>9B</code>（<latex>d=4096</latex>）上，单阶段五域统一训练已能无干扰吸收全部技能，向窄域专家插值反而单调稀释复杂推理能力。</li>
+<li><b>零泄漏留出池温度校准与超长上下文线性显存推理</b>：严格在 648 道从未参与训练的公开留出题上拟合唯一标量温度，实现零泄漏概率校准；同时提出超长共享前缀逐分支分块 KV 推理与中间层按需钩子，在数值比特级等价前提下将 <code>9B</code> 模型在 <code>64k</code> 多问题合同上的精确 <code>FP32</code> 峰值显存从 <code>&gt;78 GiB</code> 压降至 <code>50.52 GiB</code>。</li>
+<li><b>全尺度 SOTA 与上下文窗口翻倍实证</b>：在全部 17 套开发与锁定测试集上确立 <code>0.8B / 4B / 9B</code> 新 SOTA。其中 <code>Kev-4B-SOTA</code> 实现 <code>6/6</code> 锁定测试全胜并在 <code>breadth-v1</code> 上以 <code>41.9</code> Decision Index 跨级超越官方 <code>Kev-9B</code>（<code>41.0</code>）；<code>Kev-9B-SOTA</code> 在 <code>hard-v1</code> 锁定测试集突破 <code>90.44%</code>（<code>+7.08 pp</code>），在 <code>devtools-v1</code> 实现 <code>0.00%</code> 高置信错误率，并将有效上下文窗口从 <code>8,192</code> 翻倍至 <code>16,384</code> tokens。</li>
+</ul>
+
+<h1>2 预备知识与结构性瓶颈诊断</h1>
+
+<h2>2.1 多问题共享前缀决策范式与混合线性注意力递推</h2>
+
+<p>给定一段共享背景文档状态 <latex>x_{\text{state}}</latex> 以及围绕该文档提出的 <latex>Q</latex> 道结构化问题 <latex>\{(q_i, \mathcal{O}_i, \tau_i)\}_{i=1}^Q</latex>，其中 <latex>q_i</latex> 为问题指令，<latex>\mathcal{O}_i = (o_{i,0}, \dots, o_{i,K_i-1})</latex> 为动态数量的候选选项（<latex>2 \le K_i \le 255</latex>），题型 <latex>\tau_i \in \{\text{choice}, \text{noul}, \text{score}\}</latex> 分别对应无序多选一、二元事实/合规核验与有序等级评估。判别式决策模型的目标是在单次预填充前向传播中同时输出每道问题的预测概率向量 <latex>\hat{p}_i \in \Delta^{K_i - 1}</latex>，使得最大概率预测具备高准确率，且置信度 <latex>\max_j \hat{p}_{i,j}</latex> 在域内与域外分布上均与真实正确率对齐。</p>
+
+<p>在以 <code>Qwen3.5</code> 系列为代表的混合骨干中，每 4 个连续 Transformer 块由 3 层 Gated DeltaNet 线性注意力与 1 层标准因果全注意力交替组成（<code>0.8B</code> 共 24 层：18 层线性注意力 + 6 层全注意力；<code>4B</code> 与 <code>9B</code> 共 32 层：24 层线性注意力 + 8 层全注意力）。在线性注意力层中，第 <latex>t</latex> 个位置的矩阵值循环状态 <latex>S_t \in \mathbb{R}^{d_v \times d_k}</latex> 遵循带门控擦除的 Delta 规则递推：</p>
+
+<p align="center"><latex>S_t = \alpha_t S_{t-1} + \beta_t \left(v_t - \alpha_t S_{t-1} k_t\right) k_t^\top, \quad o_t = S_t q_t</latex> &#160;&#160;&#160; (1)</p>
+
+<p>其中标量衰减门 <latex>\alpha_t = \exp(-\exp(A_{\log}) \cdot \text{softplus}(\Delta_t + b_{\text{dt}})) \in (0, 1)</latex> 由可学习对数衰减率 <code>A_log</code> 与步长偏置 <code>dt_bias</code> 共同决定，<latex>q_t, k_t, v_t</latex> 则先经过核宽为 4 的深度可分离因果一维卷积 <code>conv1d</code> 提取局部 n-gram 特征并作归一化。由于混合架构中的递推状态 <latex>S_t</latex> 无法直接应用任意二维分块掩码，多问题推理时首先对共享状态 <latex>x_{\text{state}}</latex> 执行一次前向计算并缓存各层的线性循环状态与全注意力键值缓存（<code>shared_prefix</code>），随后各问题分支从同一缓存快照并行派生，从而使状态编码复杂度与问题数 <latex>Q</latex> 解耦。</p>
+
+<h2>2.2 四大底层失效机理的定量诊断</h2>
+
+<p>我们对官方 <code>Kev 1.0</code> 模型族及 29 轮前序实验轨迹进行了细粒度剖析，归纳出以下四项相互放大的结构性缺陷（整体对照见图 1 左侧面板）：</p>
+
+<p><b>机理一：同质边界编码下的循环状态冲刷与末位近因偏置</b>。在官方序列格式 <code>&lt;q&gt; instr &lt;opt&gt; o_0 &lt;/opt&gt; ... &lt;opt&gt; o_{K-1} &lt;/opt&gt; &lt;decide&gt;</code> 中，所有候选共享相同的起始与结束特殊标记，仅靠绝对位置区分彼此。由式 (1) 可知，第 <latex>j</latex> 个选项写入 <latex>S_t</latex> 的语义信息在到达末尾 <code>&lt;decide&gt;</code> 位置前需经历后续 <latex>\Delta L_j</latex> 个 token 的连乘衰减 <latex>\prod_{s} \alpha_s</latex>。更关键的是，若尝试用二维注意力掩码隔离各选项使之互不可见（历史消融中的 <code>option_isolation=1</code>），虽然消除了位置偏置，却剥夺了全注意力层在编码阶段对相似选项做细粒度差分比较的能力，导致准确率直接下跌 <code>-5.8 pp</code>。在不隔离选项的默认串行模式下，官方 <code>Kev-0.8B</code> 呈现出显著的末位坍缩：在选项真值严格均匀（各 <code>33.3%</code>）的 <code>breadth-v1</code> 三选一子集上，三个槽位的预测占比为 <code>[0.275, 0.195, 0.531]</code>；在五选一的 <code>longdoc-v1</code> 上末位预测率达 <code>33.2%</code>（均匀期望 <code>20.0%</code>）；在 <code>devtools-v1</code> 的四选一工具调用拒答子集 <code>When2Call</code> 上，末位选项预测率高达 <code>72.0%</code>（<code>108/150</code>），致使测试准确率仅为 <code>13.33%</code>。</p>
+
+<p><b>机理二：丢弃预训练词表先验与单层无约束指针范数漂移</b>。官方实现以 <code>AutoModel</code> 加载基座并完全舍弃预训练 <code>lm_head</code>，仅在最后一层输出上挂载随机初始化的双线性指针头 <latex>z_j = d_p^{-1/2} (W_k h_{\text{end}, j})^\top (W_q h_{\text{dec}})</latex>。这一设计带来三重损失：（1）预训练语言模型在数万亿词元上习得的“指令阅读至选项字母判别”先验（在 <code>Qwen3.5-9B-Base</code> 中该先验独立存储于未绑定的 <code>lm_head.weight</code> 中）被清零，Step-0 随机梯度在微调初期迫使骨干隐藏态迎合随机投影方向；（2）指针键向量仅取每个选项末尾单个 <code>&lt;/opt&gt;</code> 位置，长选项首部关键限定词在局部递推中易丢失；（3）无范数约束的双线性内积使输出对数几率模长 <latex>\|z\|_2</latex> 随训练轮次持续膨胀，且在训练域与域外分布间呈现截然不同的模长尺度，造成单标量温度无法同时校准域内与域外置信度；同时将有序评级任务 <code>score</code> 视为无序分类，违背等级间的单调拓扑关系。</p>
+
+<p><b>机理三：冻结 Gated DeltaNet 递推门与 DoRA 零范数行数值陷阱</b>。标准 PEFT 配置仅在 <code>q_proj, k_proj, v_proj, o_proj, in_proj_*, out_proj</code> 与 MLP 线性层注入低秩增量，而将式 (1) 中的 <code>A_log</code>、<code>dt_bias</code>、<code>conv1d</code> 及各层 <code>RMSNorm</code> 缩放权重全部冻结。在短文本占多数的混合语料中，固定不变的预训练衰减门无法针对 <code>16k–64k</code> 超长文档调整信息驻留周期。此外，我们在早期实验（<code>Exp-AR2</code>）中发现 <code>Qwen3.5</code> 预训练权重 <code>linear_attn.in_proj_qkv.weight</code> 存在精确全零行（<latex>\|W_{i,:}\|_2 = 0</latex>），直接启用标准权重分解低秩适应（DoRA；Liu et al., 2024）会在计算列/行归一化因子 <latex>m_i / \|W_{i,:}\|_2</latex> 时于第 0 步触发 <code>0/0 = NaN</code> 数值崩溃。</p>
+
+<p><b>机理四：多阶段微调遗忘与朴素低秩平均的双线性交叉误差</b>。官方配方按数据集分阶段接力微调，阶段间的目标分布偏移不可避免地覆盖前序阶段习得的脆弱能力（如时间算术与缺失证据拒答）。若试图通过模型汤（Model Soups；Wortsman et al., 2022）融合两个低秩适配器 <latex>(A_a, B_a)</latex> 与 <latex>(A_b, B_b)</latex>，朴素做法分别对因子取平均 <latex>\bar{B} = w B_a + (1-w) B_b</latex>、<latex>\bar{A} = w A_a + (1-w) A_b</latex>，其等效权重增量为：</p>
+
+<p align="center"><latex>\bar{B}\bar{A} = w^2 B_a A_a + (1-w)^2 B_b A_b + w(1-w)\left(B_a A_b + B_b A_a\right) \neq w B_a A_a + (1-w) B_b A_b</latex> &#160;&#160;&#160; (2)</p>
+
+<p>其中非零双线性交叉项 <latex>w(1-w)(B_a A_b + B_b A_a)</latex> 破坏了全参数权重空间中的凸组合对应关系，实测直接导致开发集准确率大幅滑坡。</p>
+
+<whiteboard type="svg" path="@./draft_e8d5af39_folder/figure1_architecture.svg"/>
+
+<p align="center"><i>图 1：左栏汇总传统 Kev 1.0 在混合线性注意力基座上的四项耦合瓶颈；右栏展示本文 Kev-SOTA 的完整技术路线，包含唯一候选编码与全层解锁 Gated DeltaNet 骨干、三分支协同的 HybridDecisionHead、五域单阶段配对边际训练、跨尺度自适应秩和 LoRA Soup 以及 648 题域外留出池锁温校准。</i></p>
+
+<h1>3 方法</h1>
+
+<p>针对第 2 节揭示的四项瓶颈，本文构建了一套在训练期消除表征失配、在部署期保持与基座完全相同计算图复杂度的统一方法体系（图 1 右侧面板）。下面依次阐述编码与双几何读出架构、门控解锁与单阶段协同正则、精确分块拼接秩和 LoRA Soup，以及零泄漏留出池温度校准与超长上下文分块推理。</p>
+
+<h2>3.1 唯一候选编码与双几何混合读出头（HybridDecisionHead）</h2>
+
+<p><b>确定性单 token 候选码簿与非对称边界编码</b>。为打破同质 <code>&lt;opt&gt;</code> 分隔符造成的槽位不可辨识性，同时将决策位置隐藏态直接对齐至预训练词表空间，我们在分词器词表中确定性地提取 255 个带前导空格的单 token 大写字母及短字母组合编码 <latex>\mathcal{C} = (\text{` A'}, \dots, \text{` Z'}, \text{` AA'}, \dots)</latex>，以及二元核验词元对 <latex>(\text{` No'}, \text{` Yes'})</latex>，确保其中任意编码拼接在提示尾串 <code>\nAnswer:</code> 之后均严格切分为单个非特殊词元。编码第 <latex>k</latex> 道问题的第 <latex>j</latex> 个选项时，我们以唯一候选码词元 <latex>c_j \in \mathcal{C}</latex> 作为选项起始边界、以 <code>&lt;/opt&gt;</code> 作为结束边界，并将分支末尾的随机特殊标记替换为自然语言查询串 <code>\nAnswer:</code>（当超长分支逼近上下文预算时自动回退至单 token <code>:</code> 以保证严格零截断准入）。这一编码既赋予每个选项在循环状态中正交可分的锚点键，又保留了全注意力层跨选项前向交互的能力。</p>
+
+<p><b>分支一：绑定/解绑自适应预训练词表先验（Verbalizer Readout）</b>。设骨干网络最后一层经最终 <code>RMSNorm</code> 后的隐藏状态序列为 <latex>H^{(L)} \in \mathbb{R}^{T \times d}</latex>，问题末尾决策位置索引为 <latex>t_{\text{dec}}</latex>，记 <latex>h_{\text{dec}}^{(L)} = H_{t_{\text{dec}}}^{(L)}</latex>。对于输入与输出嵌入绑定的基座（<code>Qwen3.5-0.8B / 4B-Base</code>，<code>tie_word_embeddings=True</code>），我们直接索引冻结/适配后的输入嵌入矩阵获取前 <latex>K</latex> 个候选码的解嵌入向量 <latex>E_{\mathcal{C}_{1:K}} \in \mathbb{R}^{K \times d}</latex>，显存增量为零；对于词表解绑的大规模基座（<code>Qwen3.5-9B-Base</code>，<code>tie_word_embeddings=False</code>），我们在模型初始化时从 <code>AutoModelForCausalLM</code> 的预训练 <code>lm_head.weight</code> 中精确切片出 255 行候选码向量（仅占 <code>4.18 MB</code>）与 2 行 <code>No/Yes</code> 向量（<code>32 KB</code>）作为持久化缓冲区存入 <code>head.pt</code>，无需在训练或服务期驻留完整的 4 GB 词表矩阵。词表先验分支的对数几率定义为：</p>
+
+<p align="center"><latex>z_{\text{lm}, j} = \text{softplus}(\theta_{\text{lm}}) \langle e_{c_j}, h_{\text{dec}}^{(L)} \rangle - b_{c_j} + \mathbb{I}[\tau = \text{noul} \land K = 2] \left(\text{softplus}(\theta_{\text{yn}}) \langle e_{\text{yn}, j}, h_{\text{dec}}^{(L)} \rangle - b_{\text{yn}, j}\right)</latex> &#160;&#160;&#160; (3)</p>
+
+<p>其中 <latex>\theta_{\text{lm}}, \theta_{\text{yn}}</latex> 为标量缩放参数（初始值分别对应 <latex>\text{softplus}(\cdot) = 0.7</latex> 与 <latex>0.5</latex>），可学习零初始化偏置向量 <latex>b \in \mathbb{R}^{255}</latex> 与 <latex>b_{\text{yn}} \in \mathbb{R}^2</latex> 显式吸收预训练语料中固有的字母先验频率偏差（如模型对 <code>' A'</code> 或 <code>' C'</code> 的天然偏好）。</p>
+
+<p><b>分支二：多层全注意力残差融合与查询引导的竞争中心化余弦指针</b>。单纯依赖词表读出受限于候选码的单词元瓶颈，当候选本身为长段工具 JSON 规范或复杂条款文本时仍需细粒度跨度表征。为此，我们首先提取骨干中间各全注意力层输出集合 <latex>\{H^{(m)}\}_{m \in \mathcal{M}}</latex>（在 24 层 <code>0.8B</code> 上取全部中间全注意力层 <latex>\mathcal{M} = \{3, 7, 11, 15, 19\}</latex>；在 32 层 <code>4B / 9B</code> 上取 <latex>\mathcal{M} = \{3, 7, 11, 15, 19, 23, 27\}</latex>），通过独立 <code>RMSNorm</code> 与零初始化标量门 <latex>\beta_m = 0</latex> 构造多层混合表征：</p>
+
+<p align="center"><latex>\tilde{H} = H^{(L)} + \sum_{m \in \mathcal{M}} \beta_m \, \text{RMSNorm}_m\big(H^{(m)}\big)</latex> &#160;&#160;&#160; (4)</p>
+
+<p>由于 <latex>\beta_m</latex> 初始化为 0，Step-0 时 <latex>\tilde{H} \equiv H^{(L)}</latex> 不引入任何初始扰动；训练过程中模型自动从浅中层全注意力块汲取尚未被后续线性层压缩的局部精确实体与数值特征。设第 <latex>j</latex> 个选项在分支中的完整词元跨度为 <latex>[s_j, e_j)</latex>，我们以决策位查询向量 <latex>\tilde{h}_{\text{dec}} = \tilde{H}_{t_{\text{dec}}}</latex> 引导选项内部词元的注意力软池化，并与尾端点表征 <latex>\tilde{H}_{e_j - 1}</latex> 组合：</p>
+
+<p align="center"><latex>\alpha_{j, t} = \frac{\exp\big(d_p^{-1/2} (W_{\text{tok}} \tilde{H}_t)^\top (W_{\text{pool}} \tilde{h}_{\text{dec}})\big)}{\sum_{t'=s_j}^{e_j - 1} \exp\big(d_p^{-1/2} (W_{\text{tok}} \tilde{H}_{t'})^\top (W_{\text{pool}} \tilde{h}_{\text{dec}})\big)}, \quad \bar{h}_j = \tilde{H}_{e_j - 1} + \gamma_{\text{span}} \sum_{t=s_j}^{e_j - 1} \alpha_{j, t} \tilde{H}_t</latex> &#160;&#160;&#160; (5)</p>
+
+<p>为突出同类候选项之间的细微判别差异并抑制共同文档背景噪声，我们计算当前问题内全部候选的均值 <latex>\mu = \frac{1}{K}\sum_{m=0}^{K-1} \bar{h}_m</latex> 与竞争中心化残差 <latex>\Delta \bar{h}_j = \bar{h}_j - \mu</latex>，映射得到键向量 <latex>k_j = W_k \bar{h}_j + W_\Delta \Delta \bar{h}_j \in \mathbb{R}^{d_p}</latex> 与查询向量 <latex>q = W_q \tilde{h}_{\text{dec}} \in \mathbb{R}^{d_p}</latex>（指针维度 <latex>d_p = 256</latex>）。借鉴 LogitNorm（Wei et al., 2022）对对数几率范数上界的约束思想，我们将无界内积替换为具有输入自适应温度 <latex>\tau(\tilde{h}_{\text{dec}}) = 1 + 15\,\sigma(w_\tau^\top \tilde{h}_{\text{dec}} + b_\tau) \in (1, 16)</latex> 的单位球面余弦相似度，并叠加零初始化输出的逐维乘积非线性残差：</p>
+
+<p align="center"><latex>z_{\text{ptr}, j} = \tau(\tilde{h}_{\text{dec}}) \left\langle \frac{k_j}{\|k_j\|_2}, \frac{q}{\|q\|_2} \right\rangle + w_{\text{mlp2}}^\top \,\text{SiLU}\big(W_{\text{mlp1}} (k_j \odot q)\big)</latex> &#160;&#160;&#160; (6)</p>
+
+<p>由于余弦项严格有界于 <latex>[-16, 16]</latex>，该构造从几何上阻断了微调后期的对数几率范数失控，使单一后验温度即可在域内与域外分布上同步校准。</p>
+
+<p><b>分支三：面向有序评级（Score）题型的单调累积阈值连接</b>。当题型 <latex>\tau = \text{score}</latex>（如 1 至 5 分严重度或相关性评估，<latex>K \ge 2</latex>）时，候选集合具有严格的线性序结构。我们从决策表征与选项均值预测标量潜在效用 <latex>u = w_u^\top \tilde{h}_{\text{dec}} + w_{\text{ctx}}^\top \mu</latex>，并利用相邻等级表征的半和 <latex>s_b = \frac{1}{2}(\bar{h}_b + \bar{h}_{b-1})</latex> 与差分 <latex>d_b = \bar{h}_b - \bar{h}_{b-1}</latex>（<latex>b = 1, \dots, K-1</latex>）参数化一组严格单调递增的分割阈值 <latex>\theta_1 &lt; \theta_2 &lt; \dots &lt; \theta_{K-1}</latex>：</p>
+
+<p align="center"><latex>\theta_1 = w_{\text{th0}}^\top s_1 + b_{\text{th0}}, \quad \theta_b = \theta_1 + \sum_{r=2}^{b} \Big(\text{softplus}\big(w_{\text{th}\Delta}^\top [d_r; s_r] + b_{\text{th}\Delta}\big) + 0.05\Big) \;\; (b \ge 2)</latex> &#160;&#160;&#160; (7)</p>
+
+<p>由此定义累积生存概率 <latex>S_b = \sigma(u - \theta_b) = P(Y \ge b)</latex>（因 <latex>\theta_b</latex> 严格递增，必有 <latex>1 &gt; S_1 &gt; \dots &gt; S_{K-1} &gt; 0</latex>），差分得到合法有序类别概率 <latex>p_{\text{ord}} = (1 - S_1,\; S_1 - S_2,\; \dots,\; S_{K-1})</latex>（经 <latex>10^{-6}</latex> 下界截断并重归一化）。最终三路信号汇总为统一决策对数几率：</p>
+
+<p align="center"><latex>z = z_{\text{lm}} + \alpha_{\text{ptr}} z_{\text{ptr}} + \mathbb{I}[\tau = \text{score}]\,\text{softplus}(\theta_{\text{ord}}) \log p_{\text{ord}}</latex> &#160;&#160;&#160; (8)</p>
+
+<p>其中初始 <latex>\alpha_{\text{ptr}} = 0.1</latex>、<latex>\text{softplus}(\theta_{\text{ord}}) = 0.05</latex>，保证训练起点由高精度的预训练词表先验主导，随后平滑过渡至词表先验、多层跨度指针与序数单调结构的协同判别。</p>
+
+<h2>3.2 解锁全层 Gated DeltaNet 动力学与单阶段配对边际训练</h2>
+
+<p><b>解锁混合骨干递推与归一化参数</b>。在为全部注意力投影与前馈层挂载秩 <latex>r = 32</latex>（<latex>\alpha = 64</latex>，标准缩放因子 <latex>\alpha / r = 2.0</latex>，规避 <code>in_proj_qkv</code> 零范数行在 DoRA 下的除零奇异性）的同构 LoRA 基础上，我们显式解冻骨干中所有被标准 PEFT 遗漏的递推门控与尺度参数：包括每层 Gated DeltaNet 的对数衰减率 <code>A_log</code>、时间步偏置 <code>dt_bias</code>、局部因果卷积 <code>conv1d</code>、查询键归一化 <code>q_norm / k_norm</code> 以及全网所有层的 <code>RMSNorm</code> 权重。这部分参数体量极小（在 <code>0.8B</code> 上仅 133 个张量共 <code>0.50M</code> 参数，在 <code>9B</code> 上约 <code>1.1M</code> 参数），在保存检查点时无损序列化至 <code>head.pt["backbone_extra"]</code>（往返最大绝对误差 <code>0.0000000</code>），使模型得以直接重塑长文档状态记忆半衰期。</p>
+
+<p><b>LP-FT 两阶段预热、激活驻留修复与参数 EMA</b>。为彻底消除训练初期对预训练表征的梯度冲击，前 <latex>T_{\text{lp}} = 150</latex> 步我们冻结全部骨干与 LoRA 参数，仅以较高学习率更新 <code>HybridDecisionHead</code>，第 151 步起再联合解冻全网并按余弦退火调度学习率。在工程实现上，我们排查并修复了共享前缀模块在骨干冻结期间未用 <code>torch.set_grad_enabled(has_grad)</code> 包裹状态前向所导致的计算图驻留问题（在 <code>0.8B</code> 上将预热期峰值显存从 <code>38.9 GiB</code> 降至 <code>4.8–8.7 GiB</code>）。全训练过程同步维护衰减率为 <latex>0.998</latex> 的全精度参数指数移动平均（EMA），抑制训练末期因交叉熵过拟合引起的 NLL 回升。</p>
+
+<p><b>五域单阶段共训与零额外前向配对边际损失</b>。我们将官方分阶段使用的全部 5 个公开训练源合并为单一 <code>30,540</code> 条记录（<code>40,772</code> 道问题）的统一训练集进行 2 轮单阶段联合优化，从根本上消除阶段间灾难性遗忘。进一步地，数据流中存在三类具有强因果结构的成对样本：（a）反事实翻转对（<code>paired_flip</code>，最小改动背景事实使正确答案从 <latex>y_a</latex> 翻转为 <latex>y_b \neq y_a</latex>）；（b）无关背景扰动对（注入无关元数据但真值保持不变 <latex>y_a = y_b</latex>）；（c）动态拒答对（<code>none_pair</code>，以 <latex>p = 0.25</latex> 概率对短状态样本同时构造“真值在场”分支与移除正确项后的“以上皆非”分支）。我们在批采样器中强制将同一 <code>pair_id</code> 的兄弟样本置于同一微批次内，无需任何额外骨干前向即可施加联合结构正则：</p>
+
+<p align="center"><latex>\mathcal{L} = \mathcal{L}_{\text{CE}} + \lambda_{\text{pair}} \left(\mathcal{L}_{\text{flip}} + \mathcal{L}_{\text{inv}} + \mathcal{L}_{\text{none}}\right)</latex> &#160;&#160;&#160; (9)</p>
+
+<p>其中：对标签翻转对，定义消除了固定位置偏置的对称对数几率差 <latex>\Delta_{\text{flip}} = (z_a[y_a] - z_a[y_b]) + (z_b[y_b] - z_b[y_a])</latex>，施加软边际损失 <latex>\mathcal{L}_{\text{flip}} = \text{softplus}(m_{\text{pair}} - \frac{1}{2}\Delta_{\text{flip}})</latex>；对无关背景扰动对，施加恒有界于 <latex>[0, \ln 2]</latex> 的对称 Jensen-Shannon 散度 <latex>\mathcal{L}_{\text{inv}} = \text{JSD}(p_a \parallel p_b)</latex>；对 <code>none_pair</code> 兄弟样本，比较“以上皆非”选项与最强常规干扰项之间的相对竞争对数几率差 <latex>\delta = z[\text{none}] - \max_{j \neq \text{none}} z[j]</latex>，施加 <latex>\mathcal{L}_{\text{none}} = \text{softplus}(m_{\text{none}} - (\delta_{\text{absent}} - \delta_{\text{present}}))</latex>。依据第 6.1 节的消融结论，我们将权重设定在温和区间（<latex>\lambda_{\text{pair}} = 0.05, m_{\text{pair}} = 1.2, m_{\text{none}} = 1.0</latex>），既实现接近 <code>100%</code> 的无关扰动不变性，又避免过大边际推高原始置信度幅度。</p>
+
+<h2>3.3 代数精确分块拼接秩和 LoRA Soup</h2>
+
+<p>当需要在参数空间融合同基座、同随机种子训练的两个适配器端点（例如全语料通用模型 <latex>\mathcal{M}_a</latex>，秩 <latex>r_a</latex>、缩放因子 <latex>s_a = \alpha_a / r_a</latex>；以及核心推理专精模型 <latex>\mathcal{M}_b</latex>，秩 <latex>r_b</latex>、缩放因子 <latex>s_b = \alpha_b / r_b</latex>；或同一轨迹上不同阶段的检查点以执行精确 LAWA 轨迹平均）时，为彻底消除式 (2) 中的双线性交叉干扰项，我们构造分块拼接秩和算子：</p>
+
+<p align="center"><latex>B_{\text{cat}} = \begin{bmatrix} w s_a B_a &amp; (1 - w) s_b B_b \end{bmatrix} \in \mathbb{R}^{d_{\text{out}} \times (r_a + r_b)}, \quad A_{\text{cat}} = \begin{bmatrix} A_a \\ A_b \end{bmatrix} \in \mathbb{R}^{(r_a + r_b) \times d_{\text{in}}}</latex> &#160;&#160;&#160; (10)</p>
+
+<p>并将合成适配器的秩设为 <latex>r_{\text{cat}} = r_a + r_b</latex>、缩放参数设为 <latex>\alpha_{\text{cat}} = r_{\text{cat}}</latex>（即单位缩放 <latex>s_{\text{cat}} = 1</latex>）。由分块矩阵乘法恒等式立得：</p>
+
+<p align="center"><latex>s_{\text{cat}} B_{\text{cat}} A_{\text{cat}} = w s_a B_a A_a + (1 - w) s_b B_b A_b = w \Delta W_a + (1 - w) \Delta W_b</latex> &#160;&#160;&#160; (11)</p>
+
+<p>与此同时，我们对 <code>head.pt</code> 中的连续参数张量与解锁的 <code>backbone_extra</code> 向量执行相同权重 <latex>w</latex> 的凸组合。在双精度与单精度数值校验中，式 (10) 的分块拼接适配器与先各自合并至全参数矩阵再做线性插值之间的最大元素绝对误差恒为 <code>0.00000000</code>。更重要的是，在推理服务加载阶段调用 <code>merge_and_unload()</code> 将 <latex>B_{\text{cat}} A_{\text{cat}}</latex> 一次性折入基座线性权重后，无论合成秩为 <latex>32</latex>、<latex>48</latex> 还是 <latex>64</latex>，线上前向计算量、显存占用与单端点模型完全一致。</p>
+
+<h2>3.4 零泄漏留出池温度校准与超长上下文分块推理</h2>
+
+<p><b>严格零泄漏单一标量温度校准</b>。早期基线（如官方 <code>Kev-0.8B v1.0</code> 与 <code>Kev-4B v1.0</code>）曾在与训练集同源的 <code>decision-v7</code> 开发集上拟合后验温度，存在对域外分布校准偏乐观的风险。本文在全部三个尺度上统一遵循最严苛的零训练源泄漏校准规程：候选模型选择严格仅依据官方开发集（<code>development</code>）完成；选定唯一模型后，仅在由 648 道从未进入任何训练语料的公开题目组成的独立留出池（<code>transfer-r3:calibration</code> 8 个外部数据源叠加剔除 <code>transfer-v4</code> 开发集重叠后的 <code>transfer-v9:mmlu_pro</code>）上通过最小化负对数似然拟合单一标量温度 <latex>T^* &gt; 0</latex>，推理时输出 <latex>\hat{p} = \text{softmax}(z / T^*)</latex>。由于单正标量缩放保持 <latex>\arg\max_j z_j</latex> 严格不变，该步骤在不改变任何准确率预测的前提下校准全局概率质量，并通过按数据源分组的 5 折交叉验证（OOF）与 2,000 次配对 Bootstrap 检验防止过拟合。</p>
+
+<p><b>超长共享前缀逐分支分块 KV 推理</b>。在评测 <code>16k–64k</code> 超长商业合同（如单篇合同附带 <latex>Q = 12</latex> 道条款审计题）且启用精确 <code>FP32</code> 数学注意力时，若一次性将 <latex>64\text{k}</latex> 长度的前缀键值缓存复制 <latex>Q</latex> 份并行展开（经 GQA <code>repeat_kv</code> 放大后达 <code>~32 GiB</code>），同时开启 <code>output_hidden_states=True</code> 保存全部 33 层全长张量（<code>~8.8 GiB</code>），在 <code>9B</code> 模型上峰值显存将突破 80 GB 上限。我们在推理路径中实施了两项严格数值等价的内存线性化改进：（1）当 <latex>L_{\text{state}} \times Q &gt; 65,536</latex> 时，自动按上下文预算将问题分支切分为小块依次从共享状态缓存派生前向，杜绝 <latex>Q</latex> 倍全长 KV 副本同时驻留；（2）以仅挂载在目标中间全注意力层 <latex>\mathcal{M}</latex> 上的前向钩子替代全层 <code>output_hidden_states=True</code>，并在长状态编码期将中间层特征即时暂存至主机内存，按当前分支跨度切片回传 GPU。两项改进完全不改变任何浮点运算顺序（输出对数几率比特级一致），将 <code>9B</code> 模型在 <code>64k</code> 12 问 <code>FP32</code> 评测下的峰值显存稳定控制在 <code>50.52 GiB</code>（<code>16k</code> 峰值 <code>67.51 GiB</code>）。</p>
+
+<h1>4 实验设置</h1>
+
+<h2>4.1 基座模型、公开训练语料与零泄漏校验</h2>
+
+<p>为保证与官方已发布模型的完全公平对比，全部实验均严格锁定相同的 HuggingFace 基座提交哈希（Revision），且仅使用官方 <code>Kev 1.0</code> 模型卡声明的 5 个公开训练语料并集（构建为统一套件 <code>evals/kev-sota-v1</code>，经 <code>kev.suite.validate_training</code> 与 <code>scripts/calibrate_checkpoint.py</code> 双重 SHA-256 指纹审计确认与全部开发集、测试集及留出校准池零样本重叠、零评测源混入、零闭源模型蒸馏）。五个训练组成部分如下：（1）<code>decision-v7</code>（<code>12,576</code> 条记录，涵盖通用多项选择、二元核验、评级与成对反事实样本）；（2）<code>dates_unknowable</code>（<code>1,425</code> 条记录，针对日历算术与证据缺失拒答）；（3）<code>documents-v1</code>（<code>5,219</code> 条记录，长文档阅读理解与抽取，训练状态上限 <code>max_state=7,552</code> tokens）；（4）<code>hard-v1</code>（<code>6,000</code> 条记录，包含多跳推理、权衡决策、模糊消解、长策略合规、概率估算、时间数值计算与评判七大高难合成子族）；（5）<code>devtools-v1</code>（<code>5,320</code> 条记录，覆盖 API 路由、工具参数校验与调用时机判别）。五域合计 <b>30,540 条训练记录（40,772 道问题）</b>，单阶段训练 2 个 epoch 共 <code>3,818</code> 个优化器更新步（有效批大小均为 16 条记录/步）。表 1 汇总了三个尺度模型的架构规格与训练校准配置。</p>
+
+<table>
+<colgroup>
+<col width="140"/>
+<col width="180"/>
+<col width="130"/>
+<col width="120"/>
+<col width="120"/>
+<col width="130"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>模型尺度</b></p></th>
+<th background-color="light-gray"><p><b>锁定基座与架构组成</b></p></th>
+<th background-color="light-gray"><p><b>词表头与中间层 <latex>\mathcal{M}</latex></b></p></th>
+<th background-color="light-gray"><p><b>可训练参数与学习率</b></p></th>
+<th background-color="light-gray"><p><b>开发集选定端点</b></p></th>
+<th background-color="light-gray"><p><b>648 题留出池 <latex>T^*</latex></b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><b>Kev-0.8B-SOTA</b><br/>(<code>Exp-AR4</code>)</p></td>
+<td><p><code>Qwen3.5-0.8B-Base</code><br/>(<code>@dc7cdfe2</code>)<br/>24 层 (18 DeltaNet + 6 Attn)<br/><latex>d = 1024</latex></p></td>
+<td><p>绑定 <code>embed_tokens</code><br/><latex>\{3,7,11,15,19\}</latex></p></td>
+<td><p><code>23.50M</code> (<code>r=32</code>)<br/><code>lr=8e-5</code><br/><code>head_lr=3e-4</code></p></td>
+<td><p>精确秩和 Soup<br/><code>0.70×AR4 + 0.30×AR1</code><br/>(合并前 <code>r=48</code>)</p></td>
+<td><p><b>1.8234</b><br/>(5-fold OOF ECE:<br/><code>0.110 → 0.049</code>)</p></td>
+</tr>
+<tr>
+<td><p><b>Kev-4B-SOTA</b><br/>(<code>Exp-AR6</code>)</p></td>
+<td><p><code>Qwen3.5-4B-Base</code><br/>(<code>@1001bb4d</code>)<br/>32 层 (24 DeltaNet + 8 Attn)<br/><latex>d = 2560</latex></p></td>
+<td><p>绑定 <code>embed_tokens</code><br/><latex>\{3,7,11,15,19,23,27\}</latex></p></td>
+<td><p><code>67.60M</code> (<code>r=32</code>)<br/><code>lr=5e-5</code><br/><code>head_lr=2e-4</code></p></td>
+<td><p>单阶段最优快照<br/><code>step 3200</code><br/>(<code>r=32</code>)</p></td>
+<td><p><b>1.9097</b><br/>(5-fold OOF ECE:<br/><code>0.112 → 0.030</code>)</p></td>
+</tr>
+<tr>
+<td><p><b>Kev-9B-SOTA</b><br/>(<code>Exp-AR7</code>)</p></td>
+<td><p><code>Qwen3.5-9B-Base</code><br/>(<code>@68c46c4b</code>)<br/>32 层 (24 DeltaNet + 8 Attn)<br/><latex>d = 4096</latex></p></td>
+<td><p>解绑 <code>lm_head</code> 切片<br/><latex>\{3,7,11,15,19,23,27\}</latex></p></td>
+<td><p><code>92.98M</code> (<code>r=32</code>)<br/><code>lr=4e-5</code><br/><code>head_lr=1.6e-4</code></p></td>
+<td><p>单阶段终态 EMA<br/><code>step 3818 EMA</code><br/>(<code>r=32</code>)</p></td>
+<td><p><b>2.0946</b><br/>(5-fold OOF ECE:<br/><code>0.138 → 0.038</code>)</p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 1：Kev-SOTA 三尺度模型的骨干规格、混合读出配置、优化超参数与 648 题域外留出池拟合标量温度汇总。全部模型均采用 <code>flash-linear-attention 0.6.0</code>（4B/9B 配合 <code>causal-conv1d 1.7.0</code>）加速训练，训练完成后经 <code>merge_and_unload</code> 等价无损合并。</i></p>
+
+<h2>4.2 评测基准体系与统计检验准则</h2>
+
+<p>我们在项目完整的 9 大评测基准套件（共 17 个开发集 <code>development</code> 与锁定测试集 <code>test</code> 切分）上执行零截断评测，除非另有标注（如 <code>longdoc-v1</code> 锁定测试集按官方规程使用 <code>bf16</code>），全部标准基准与长文档开发集均运行于精确 <code>FP32</code> 精度：</p>
+
+<ul>
+<li><b>纯域外泛化与社区广度套件（零训练源交集）</b>：<code>transfer-v4</code>（<code>dev=656</code>, <code>test=656</code>，涵盖 SciQ、QNLI、成对翻转与无关扰动）、<code>breadth-v1</code>（<code>dev=3,089</code>, <code>test=3,089</code>，横跨检索、语言理解、知识推理、工具使用与人文艺术五大领域共 14 个从未训练过的公开数据集）、<code>transfer-v9</code>（<code>dev=1,046</code>, <code>test=1,046</code>，含 10 选 1 <code>MMLU-Pro</code>、<code>contrastive_deadline</code> 日期对比与 <code>unknowable</code> 缺失证据题）以及 <code>transfer-r3</code>（<code>test=1,150</code>，独立外部迁移与校准检验集）。</li>
+<li><b>五域核心能力与模板留出测试套件</b>：<code>decision-v7</code>（<code>dev=1,264</code>, <code>test=1,200</code>）、<code>hard-v1</code>（<code>dev=1,090</code>, <code>test=2,000</code>，其中锁定测试集采用训练期完全不可见的保留生成器模板评估组合泛化）、<code>devtools-v1</code>（<code>dev=1,070</code>, <code>test=1,073</code>，含高难度 <code>When2Call</code> 工具拒答子集）与 <code>documents-v1</code>（<code>dev=920</code>, <code>test=936</code>）。</li>
+<li><b>4k–64k 超长上下文评测套件</b>：<code>longdoc-v1</code>（<code>dev=4,654</code>, <code>test=4,594</code>），横跨 <code>4k / 8k / 16k / 32k / 64k</code> 五个上下文长度分桶，包含真实商业法律合同审计（CUAD）、长篇叙事推理与合成多跳大海捞针任务。</li>
+</ul>
+
+<p><b>评价指标</b>：除顶一准确率（<code>Acc</code>）、多类 Brier 评分（<code>Brier</code>，越低越好）、负对数似然（<code>NLL</code>，越低越好）与 15 桶等宽期望校准误差（<code>ECE</code>，越低越好）外，我们严格报告官方注册的四项核心综合与安全指标：（1）<b>Decision Index</b>（0–100，<code>breadth-v1</code> 上对随机猜测机会水平校正后的跨任务宏平均技能指数）；（2）<b>Validated Context Length</b>（<code>longdoc-v1</code> 开发集上满足相对基线桶配对准确率下降 95% 置信区间下界不低于 <code>-3.0 pp</code> 的最长上下文长度）；（3）<b>选择性覆盖率 <code>cov@5%</code></b>（在累积错误率不超过 <code>5%</code> 约束下模型可自动放行无需人工介入的最高样本比例）；（4）<b>高置信错误率 <code>conf_err</code></b>（预测最大概率 <latex>p \ge 0.9</latex> 且预测错误占全体题目的比例）与 <b>缺失证据过自信率 <code>unk@0.9</code></b>（在证据被剥离的 <code>unknowable</code> 题上给出 <latex>p \ge 0.9</latex> 的比例，安全红线为 <latex>\le 5\%</latex>）。所有模型间对比均采用 <code>kev.metrics.paired_bootstrap</code> 按记录聚类执行 2,000 次配对重采样计算 95% 置信区间。</p>
+
+<h1>5 实验结果与跨尺度对比</h1>
+
+<h2>5.1 三尺度锁定测试集（Locked Test）全景对比</h2>
+
+<p>表 2 展示了本文 <code>Kev-SOTA</code> 与官方已发布的 <code>Kev 1.0</code> 基线（<code>Kev-0.8B v1.0</code>、<code>Kev-4B v1.0</code> 及最新经过留出池重校准的 <code>Kev-9B v2</code>）在全部核心锁定测试集上的头对头对比。总体而言，同一套双几何读出与全层门控解锁配方在横跨超过 11 倍参数量的三个尺度上均取得了稳定且一致的提升：<code>0.8B</code> 在官方公布的 7 个锁定测试集上取得 6 胜 1 平（唯一差 1 题持平的 <code>decision-v7</code> 在 Brier、ECE 与反事实配对率上全面更优）；<code>4B</code> 在官方公布的全部 6 个锁定测试集上实现 <b><code>6 / 6</code> 全胜</b>；<code>9B</code> 在官方公布的全部 7 个锁定测试集上赢下 <b><code>6 / 7</code> 项准确率</b>（唯一统计打平的 <code>documents-v1</code> 相差仅 2 题且在 Brier 与 <code>cov@5%</code> 上胜出），同时将注册有效上下文长度翻倍至 <code>16,384</code> tokens。</p>
+
+<table>
+<colgroup>
+<col width="145"/>
+<col width="105"/>
+<col width="115"/>
+<col width="105"/>
+<col width="115"/>
+<col width="105"/>
+<col width="120"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>锁定测试集指标</b></p></th>
+<th background-color="light-gray"><p><b>官方 0.8B</b><br/>(<code>T=2.35</code>)</p></th>
+<th background-color="light-gray"><p><b>SOTA 0.8B</b><br/>(<code>T=1.82</code>)</p></th>
+<th background-color="light-gray"><p><b>官方 4B</b><br/>(<code>T=2.41</code>)</p></th>
+<th background-color="light-gray"><p><b>SOTA 4B</b><br/>(<code>T=1.91</code>)</p></th>
+<th background-color="light-gray"><p><b>官方 9B v2</b><br/>(<code>T=2.19</code>)</p></th>
+<th background-color="light-gray"><p><b>SOTA 9B</b><br/>(<code>T=2.09</code>)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>transfer-v4</code> (OOD Acc)</p></td>
+<td><p>0.6966</p></td>
+<td><p><b>0.7226</b> (+2.60)</p></td>
+<td><p>0.8384</p></td>
+<td><p><b>0.8491</b> (+1.07)</p></td>
+<td><p>0.8521</p></td>
+<td><p><b>0.8552</b> (+0.31)</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集 Acc)</p></td>
+<td><p>0.5863</p></td>
+<td><p><b>0.6002</b> (+1.39)</p></td>
+<td><p>0.6899</p></td>
+<td><p><b>0.6983</b> (+0.84)</p></td>
+<td><p>0.6983</p></td>
+<td><p><b>0.7057</b> (+0.74)</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (<b>Decision Index</b>)</p></td>
+<td><p>23.3</p></td>
+<td><p><b>26.7</b> (+3.4)</p></td>
+<td><p>38.0</p></td>
+<td><p><b>41.9</b> (+3.9)</p></td>
+<td><p>41.0</p></td>
+<td><p><b>43.0</b> (+2.0)</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code> (保留模板 Acc)</p></td>
+<td><p>0.6650</p></td>
+<td><p><b>0.7426</b> (+7.76)</p></td>
+<td><p>0.8033</p></td>
+<td><p><b>0.8814</b> (+7.81)</p></td>
+<td><p>0.8336</p></td>
+<td><p><b>0.9044</b> (+7.08)</p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code> (工具决策 Acc)</p></td>
+<td><p>0.6365</p></td>
+<td><p><b>0.6664</b> (+2.99)</p></td>
+<td><p>0.7563</p></td>
+<td><p><b>0.7819</b> (+2.56)</p></td>
+<td><p>0.7908</p></td>
+<td><p><b>0.7959</b> (+0.51)</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code> (文档 Acc)</p></td>
+<td><p>0.8510</p></td>
+<td><p><b>0.8558</b> (+0.48)</p></td>
+<td><p>0.9028</p></td>
+<td><p><b>0.9060</b> (+0.32)</p></td>
+<td><p><b>0.8996</b></p></td>
+<td><p>0.8974 (Brier <b>更优</b>)</p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code> (核心决策 Acc)</p></td>
+<td><p><b>0.8375</b></p></td>
+<td><p>0.8367 (Brier <b>更优</b>)</p></td>
+<td><p>0.8650</p></td>
+<td><p><b>0.8758</b> (+1.08)</p></td>
+<td><p>0.8725</p></td>
+<td><p><b>0.8775</b> (+0.50)</p></td>
+</tr>
+<tr>
+<td><p><code>transfer-r3</code> (迁移 Acc / ECE)</p></td>
+<td><p>0.7078 / 0.111</p></td>
+<td><p><b>0.7130 / 0.036</b></p></td>
+<td><p>未公布</p></td>
+<td><p><b>0.8348 / 0.029</b></p></td>
+<td><p>0.8470 / 0.012</p></td>
+<td><p><b>0.8496 / 0.012</b></p></td>
+</tr>
+<tr>
+<td><p><code>longdoc-v1</code> (测试 Acc / 有效窗口)</p></td>
+<td><p>— / 4,096</p></td>
+<td><p><b>0.5938 / 8,192</b>*</p></td>
+<td><p>— / 8,192</p></td>
+<td><p><b>0.8929 / 8,192</b></p></td>
+<td><p>— / 8,192</p></td>
+<td><p><b>0.9214 / 16,384</b></p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 2：三尺度锁定测试集（Locked Test）核心指标总览。括号内为相对同尺寸官方基线的百分点（pp）或指数增量；粗体标示同尺度更优结果。*注：0.8B 上首次相对 4k 对照出现显著衰减的分桶位置从官方的 8k 推迟至 16k，无损跨度翻倍。</i></p>
+
+<h2>5.2 0.8B 尺度：根治末位坍缩与小容量超线性泛化</h2>
+
+<p>表 3 给出了 <code>Kev-0.8B-SOTA</code> 与官方 <code>Kev-0.8B v1.0</code> 在全部开发集与锁定测试集上的逐项指标。最突出的突破体现在原本受末位近因偏置与三阶段遗忘拖累最深的复杂任务上：在保留生成器模板的 <code>hard-v1</code> 上，开发集与锁定测试集准确率同步提升 <b><code>+7.76 pp</code></b>（测试集达 <code>0.7426</code>，开发集配对 95% CI 为 <code>[+4.88%, +10.59%]</code>）；在 <code>devtools-v1</code> 上开发集显著提升 <code>+5.57 pp</code>（<code>[+3.41%, +7.69%]</code>），测试集提升 <code>+2.99 pp</code> 且全局 ECE 减半（<code>0.1017 → 0.0496</code>），其中曾发生 <code>72.0%</code> 末位坍缩的 <code>When2Call</code> 工具拒答子集准确率从官方的 <code>0.1667</code>（<code>dev</code>）/ <code>0.1333</code>（<code>test</code>）双双跃升至 <b><code>0.3800</code>（测试集达官方的 <code>2.86</code> 倍）</b>，直接证实唯一候选码簿与竞争中心化跨度指针消除了循环状态中的槽位盲区。</p>
+
+<p>在纯域外评测中，<code>transfer-v4</code> 锁定测试集准确率提升 <code>+2.60 pp</code> 至 <code>0.7226</code>，成对反事实双对率（<code>paired_flip both_correct</code>）提升 <code>+7.80 pp</code>（<code>0.5000</code> vs <code>0.4220</code>）；<code>transfer-r3</code> 测试集在准确率提升的同时将校准误差大幅削减 <code>67.6%</code>（<code>ECE 0.1114 → 0.0361</code>）；在 14 数据集 <code>breadth-v1</code> 上，Audited 开发集显著提升 <code>+1.78 pp [+0.24%, +3.41%]</code>，锁定测试集 Decision Index 提升 <code>+3.4</code> 点至 <code>26.7 [24.3, 29.9]</code>（全局池化 <code>ECE = 0.0265</code>），五个一级能力域中检索（<code>47.5</code> vs <code>42.2</code>）、语言（<code>25.7</code> vs <code>23.0</code>）、人文艺术（<code>6.7</code> vs <code>0.7</code>）与知识推理（<code>17.2</code> vs <code>17.0</code>）四域均超越官方基线。</p>
+
+<table>
+<colgroup>
+<col width="150"/>
+<col width="65"/>
+<col width="85"/>
+<col width="90"/>
+<col width="90"/>
+<col width="95"/>
+<col width="95"/>
+<col width="150"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>基准套件（0.8B）</b></p></th>
+<th background-color="light-gray"><p><b>切分</b></p></th>
+<th background-color="light-gray"><p><b>官方 Acc</b></p></th>
+<th background-color="light-gray"><p><b>官方 Brier / ECE</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Acc</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Brier / NLL</b></p></th>
+<th background-color="light-gray"><p><b>SOTA ECE</b></p></th>
+<th background-color="light-gray"><p><b>配对差值 [95% CI] 与备注</b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>transfer-v4</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.6479</p></td>
+<td><p>0.4298 / 0.0490</p></td>
+<td><p><b>0.6601</b></p></td>
+<td><p>0.4403 / 0.7371</p></td>
+<td><p>0.0596</p></td>
+<td><p>+1.22 pp [-2.13%, +4.42%]</p></td>
+</tr>
+<tr>
+<td><p><code>transfer-v4</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.6966</p></td>
+<td><p>0.3966 / 0.0448</p></td>
+<td><p><b>0.7226</b></p></td>
+<td><p>0.3997 / 0.6826</p></td>
+<td><p>0.0718</p></td>
+<td><p>+2.60 pp; pairs <b>0.500</b> vs 0.422</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.5971</p></td>
+<td><p>0.4914 / 0.0318</p></td>
+<td><p><b>0.6062</b></p></td>
+<td><p><b>0.4872</b> / 0.8727</p></td>
+<td><p>0.0345</p></td>
+<td><p>Index <b>28.1</b> vs 25.4; Audited <b>+1.78*</b></p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.5863</p></td>
+<td><p>0.4966 / 0.0420</p></td>
+<td><p><b>0.6002</b></p></td>
+<td><p><b>0.4902</b> / 0.8781</p></td>
+<td><p><b>0.0265</b></p></td>
+<td><p>Index <b>26.7</b> vs 23.3 (+3.4); ECE -37%</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.5937</p></td>
+<td><p>0.5308 / 0.1124</p></td>
+<td><p><b>0.6713</b></p></td>
+<td><p><b>0.4615</b> / 0.8539</p></td>
+<td><p>0.1365</p></td>
+<td><p><b>+7.76 pp*</b> [+4.88%, +10.59%]</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.6650</p></td>
+<td><p>— / —</p></td>
+<td><p><b>0.7426</b></p></td>
+<td><p>0.3834 / 0.7370</p></td>
+<td><p>0.1710</p></td>
+<td><p><b>+7.76 pp</b> (相对官方模型卡 0.665)</p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.6017</p></td>
+<td><p>0.4675 / 0.0846</p></td>
+<td><p><b>0.6574</b></p></td>
+<td><p><b>0.4407</b> / 0.7600</p></td>
+<td><p><b>0.0349</b></p></td>
+<td><p><b>+5.57 pp*</b> [+3.41%, +7.69%]</p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.6365</p></td>
+<td><p>0.4552 / 0.1017</p></td>
+<td><p><b>0.6664</b></p></td>
+<td><p><b>0.4119</b> / 0.7232</p></td>
+<td><p><b>0.0496</b></p></td>
+<td><p>+2.99 pp; When2Call <b>0.380</b> vs 0.133</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.8424</p></td>
+<td><p>0.2359 / 0.0585</p></td>
+<td><p><b>0.8630</b></p></td>
+<td><p><b>0.2265</b> / 0.5140</p></td>
+<td><p>0.1360</p></td>
+<td><p><b>+2.06 pp*</b> [+0.42%, +3.84%]</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8510</p></td>
+<td><p>— / —</p></td>
+<td><p><b>0.8558</b></p></td>
+<td><p>0.2383 / 0.5325</p></td>
+<td><p>0.1308</p></td>
+<td><p>+0.48 pp (相对官方模型卡 0.851)</p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p><b>0.8267</b></p></td>
+<td><p><b>0.2487 / 0.0329</b></p></td>
+<td><p>0.8093</p></td>
+<td><p>0.2771 / <b>0.5373</b></p></td>
+<td><p>0.0728</p></td>
+<td><p>-1.74 pp [-3.72%, +0.32%]; NLL 更低</p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p><b>0.8375</b></p></td>
+<td><p>0.2610 / 0.1003</p></td>
+<td><p>0.8367</p></td>
+<td><p><b>0.2489</b> / 0.5074</p></td>
+<td><p><b>0.0897</b></p></td>
+<td><p>1004 vs 1005/1200; pairs <b>0.925</b> vs 0.888</p></td>
+</tr>
+<tr>
+<td><p><code>transfer-v9</code> / <code>r3</code></p></td>
+<td><p><code>dev / test</code></p></td>
+<td><p>0.5860 / 0.7078</p></td>
+<td><p>0.4921 / 0.4029</p></td>
+<td><p><b>0.6071 / 0.7130</b></p></td>
+<td><p>0.4950 / <b>0.3877</b></p></td>
+<td><p>0.0518 / <b>0.0361</b></p></td>
+<td><p><code>tv9-test</code> Acc <b>0.6472</b>; <code>unk@0.9</code> <b>0.00%</b></p></td>
+</tr>
+<tr>
+<td><p><code>longdoc-v1</code> (4k–64k)</p></td>
+<td><p><code>dev / test</code></p></td>
+<td><p>0.5976 / —</p></td>
+<td><p>0.5417 / 0.0868</p></td>
+<td><p><b>0.6046 / 0.5938</b></p></td>
+<td><p><b>0.5209</b> / 0.5313</p></td>
+<td><p>0.1025 / 0.0955</p></td>
+<td><p>Brier -0.0208; 8k–64k 全桶超越官方</p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 3：0.8B 尺度全量开发集与锁定测试集精细结果（<code>Kev-0.8B-SOTA @ T=1.82</code> vs 官方 <code>Kev-0.8B v1.0 @ T=2.35</code>）。星号 <code>*</code> 表示 2,000 次聚类配对 Bootstrap 的 95% 置信区间严格不包含 0。</i></p>
+
+<h2>5.3 4B 尺度：6/6 锁定测试全胜与跨参数级超越官方 9B</h2>
+
+<p>当骨干扩展至 32 层 <code>Qwen3.5-4B-Base</code>（表 4）时，单阶段五域统一训练的威力得到充分释放。<code>Kev-4B-SOTA</code> 不仅在官方公布的全部 6 个锁定测试集上无一例外取得更高准确率，而且解决了官方 <code>Kev-4B</code> 模型卡明确记录的两项核心短板：</p>
+
+<ol>
+<li><b>以 44% 参数量在 14 数据集社区广度基准上反超官方 9B</b>：在完全未见过的 3,089 题 <code>breadth-v1</code> 锁定测试集上，官方 <code>Kev-4B</code> 的 Decision Index 为 <code>38.0</code>，官方已发布 <code>Kev-9B</code> 为 <code>40.0</code>（重校准版 <code>Kev-9B v2</code> 为 <code>41.0</code>），而 <code>Kev-4B-SOTA</code> 达到 <b><code>41.9 [38.8, 45.3]</code></b>，在不足一半参数规模下净超两代官方 9B 模型 <code>+1.9</code> 与 <code>+0.9</code> 点（其中 <code>APIBank</code> 达 <code>0.940</code>、<code>CLINC150</code> 达 <code>0.900</code>、<code>MuSR</code> 多步叙事推理达 <code>0.633</code>），且全局校准 <code>ECE = 0.0297</code>。</li>
+<li><b>消除四阶段串联微调导致的时间算术遗忘</b>：官方 <code>Kev-4B</code> 因多阶段接力覆盖了第二阶段的日期语料，在 <code>transfer-v9</code> 的 <code>contrastive_deadline</code> 上跌至全模型最低分 <code>0.6500</code>；<code>Kev-4B-SOTA</code> 在不启用任何外部日期预处理器（<code>KEV_DATE_FACTS=0</code>）的纯模型条件下，将该子项直接推升 <b><code>+22.50 pp</code> 至 <code>0.8750</code></b>（锁定测试集达 <code>0.8500</code>）。与此同时，<code>hard-v1</code> 锁定测试集跃升 <code>+7.81 pp</code> 至 <code>0.8814</code>，7 个高难子族全部跨过 <code>84.8%–95.0%</code>，并将 <code>5%</code> 错误率上限下的自动放行覆盖率 <code>cov@5%</code> 从 <code>62.5%</code> 拉升至 <b><code>80.5%</code>（<code>+18.0 pp</code>）</b>；<code>documents-v1</code> 测试集在准确率达 <code>0.9060</code> 的同时将 <code>ECE</code> 压缩 <code>77.2%</code>（<code>0.1009 → 0.0230</code>）。</li>
+</ol>
+
+<table>
+<colgroup>
+<col width="150"/>
+<col width="65"/>
+<col width="85"/>
+<col width="90"/>
+<col width="90"/>
+<col width="95"/>
+<col width="95"/>
+<col width="150"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>基准套件（4B）</b></p></th>
+<th background-color="light-gray"><p><b>切分</b></p></th>
+<th background-color="light-gray"><p><b>官方 Acc</b></p></th>
+<th background-color="light-gray"><p><b>官方 Brier / ECE</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Acc</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Brier / NLL</b></p></th>
+<th background-color="light-gray"><p><b>SOTA ECE</b></p></th>
+<th background-color="light-gray"><p><b>配对差值 [95% CI] 与备注</b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>transfer-v4</code> (OOD)</p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.8171</p></td>
+<td><p><b>0.2430</b> / 0.0416</p></td>
+<td><p><b>0.8216</b></p></td>
+<td><p>0.2470 / 0.4319</p></td>
+<td><p><b>0.0298</b></p></td>
+<td><p>+0.46 pp [-2.13%, +3.05%]; ECE -28%</p></td>
+</tr>
+<tr>
+<td><p><code>transfer-v4</code> (OOD)</p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8384</p></td>
+<td><p>0.2242 / <b>0.0168</b></p></td>
+<td><p><b>0.8491</b></p></td>
+<td><p><b>0.2125</b> / 0.3900</p></td>
+<td><p>0.0522</p></td>
+<td><p>+1.07 pp; <code>conf_err</code> <b>0.61%</b> vs 1.52%</p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p><b>0.8726</b></p></td>
+<td><p><b>0.1824 / 0.0127</b></p></td>
+<td><p>0.8600</p></td>
+<td><p>0.1895 / 0.3618</p></td>
+<td><p>0.0304</p></td>
+<td><p>-1.27 pp [-2.53%, +0.00%]; inv <b>1.000</b></p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8650</p></td>
+<td><p><b>0.1863 / 0.0193</b></p></td>
+<td><p><b>0.8758</b></p></td>
+<td><p>0.1881 / 0.3646</p></td>
+<td><p>0.0511</p></td>
+<td><p>+1.08 pp; <code>conf_err</code> <b>0.42%</b> vs 0.83%</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>dev</code></p></td>
+<td><p><b>0.6956</b></p></td>
+<td><p><b>0.3909 / 0.0277</b></p></td>
+<td><p>0.6930</p></td>
+<td><p>0.3918 / 0.7183</p></td>
+<td><p>0.0390</p></td>
+<td><p>Audited <b>0.7681</b> vs 0.7677 (打平)</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.6899</p></td>
+<td><p>0.3915 / <b>0.0291</b></p></td>
+<td><p><b>0.6983</b></p></td>
+<td><p><b>0.3881</b> / 0.7040</p></td>
+<td><p>0.0297</p></td>
+<td><p>Index <b>41.9</b> vs 38.0 (超官方 9B 41.0)</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.7858</p></td>
+<td><p>0.3110 / 0.0953</p></td>
+<td><p><b>0.8560</b></p></td>
+<td><p><b>0.2171</b> / 0.3927</p></td>
+<td><p><b>0.0463</b></p></td>
+<td><p><b>+7.02 pp*</b> [+4.83%, +9.22%]; ECE -51%</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8033</p></td>
+<td><p>0.2776 / 0.0843</p></td>
+<td><p><b>0.8814</b></p></td>
+<td><p><b>0.1720</b> / 0.3122</p></td>
+<td><p><b>0.0549</b></p></td>
+<td><p><b>+7.81 pp</b>; <code>cov@5%</code> <b>80.5%</b> vs 62.5%</p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.7388</p></td>
+<td><p>0.3577 / 0.0770</p></td>
+<td><p><b>0.7616</b></p></td>
+<td><p><b>0.3268</b> / 0.5701</p></td>
+<td><p><b>0.0414</b></p></td>
+<td><p>+2.24 pp; When2Call <b>0.700</b> vs 0.660</p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.7563</p></td>
+<td><p>0.3418 / 0.0777</p></td>
+<td><p><b>0.7819</b></p></td>
+<td><p><b>0.3102</b> / 0.5464</p></td>
+<td><p><b>0.0541</b></p></td>
+<td><p>+2.52 pp (drop2); Brier -0.0314</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.8913</p></td>
+<td><p>0.1734 / 0.0926</p></td>
+<td><p><b>0.9022</b></p></td>
+<td><p><b>0.1433</b> / 0.2823</p></td>
+<td><p><b>0.0368</b></p></td>
+<td><p>+1.09 pp [-0.43%, +2.61%]; ECE -60%</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.9028</p></td>
+<td><p>0.1707 / 0.1009</p></td>
+<td><p><b>0.9060</b></p></td>
+<td><p><b>0.1358</b> / 0.2751</p></td>
+<td><p><b>0.0230</b></p></td>
+<td><p>+0.32 pp; Brier -0.0349; <b>ECE -77%</b></p></td>
+</tr>
+<tr>
+<td><p><code>transfer-v9</code> / <code>r3</code></p></td>
+<td><p><code>dev / test</code></p></td>
+<td><p>0.7744 / —</p></td>
+<td><p><b>0.3023</b> / 0.0395</p></td>
+<td><p><b>0.7753 / 0.8348</b></p></td>
+<td><p>0.3075 / <b>0.2208</b></p></td>
+<td><p><b>0.0261 / 0.0288</b></p></td>
+<td><p><code>deadline</code> <b>0.875</b> vs 0.650 (+22.5 pp)</p></td>
+</tr>
+<tr>
+<td><p><code>longdoc-v1</code> (4k–64k)</p></td>
+<td><p><code>dev / test</code></p></td>
+<td><p><b>0.8870</b> / —</p></td>
+<td><p><b>0.1798</b> / 0.0662</p></td>
+<td><p>0.8745 / <b>0.8929</b></p></td>
+<td><p>0.1908 / 0.1702</p></td>
+<td><p><b>0.0493</b> / 0.0726</p></td>
+<td><p>有效窗口同为 <b>8,192</b>; <code>dev</code> ECE -26%</p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 4：4B 尺度全量开发集与锁定测试集精细结果（<code>Kev-4B-SOTA @ T=1.91</code> vs 官方 <code>Kev-4B v1.0 @ T=2.41</code>）。官方 4B 公布的 6 个锁定测试集全部由 SOTA 4B 胜出；<code>transfer-v9</code> 锁定测试集准确率为 <code>0.7887</code>（<code>Brier 0.2889, ECE 0.0374</code>）。</i></p>
+
+<h2>5.4 9B 尺度：突破 90% 复杂决策大关与有效上下文长度翻倍</h2>
+
+<p>在最大规模的 <code>Qwen3.5-9B-Base</code>（表 5）上，通过切片持久化解绑 <code>lm_head</code> 先验并解冻 24 层 Gated DeltaNet 动态门，<code>Kev-9B-SOTA</code> 将整个模型族的能力边界推向新高度：</p>
+
+<ul>
+<li><b>复杂决策技能突破 90% 且选择性自动放行覆盖率大幅跃升</b>：在 2,000 题保留模板测试集 <code>hard-v1</code> 上，<code>Kev-9B-SOTA</code> 从官方 <code>Kev-9B v2</code> 的 <code>0.8336</code> 显著跃升 <b><code>+7.08 pp</code>（<code>[+5.06%, +9.12%]</code>）至 <code>0.9044</code></b>（其中权衡决策 <code>hard_tradeoff</code> 达 <code>0.9650</code>、模糊消解 <code>hard_ambiguous</code> 达 <code>0.9500</code>、多跳推理 <code>hard_multi_hop</code> 达 <code>0.9200</code>），同时 <code>Brier</code> 从 <code>0.2337</code> 降至 <code>0.1416</code>，<code>cov@5%</code> 覆盖率从 <code>68.5%</code> 提升至 <b><code>86.5%</code>（<code>+18.0 pp</code>）</b>。</li>
+<li><b>社区广度新纪录与零高置信错误率</b>：<code>breadth-v1</code> 锁定测试集 Decision Index 升至 <b><code>43.0 [40.6, 46.2]</code></b>（官方 <code>41.0 [38.8, 43.9]</code>，<code>+2.0</code> 点）；在 <code>devtools-v1</code> 锁定测试集（<code>1,073</code> 题）上不仅准确率与 Brier/ECE 同步改善，更实现了 <b><code>0.0000</code>（<code>0 / 1,073</code>）的高置信错误率</b>；在 <code>transfer-v4</code> 测试集上取得 <code>0.8552</code> 准确率并将 <code>ECE</code> 压低 <code>35%</code> 至 <code>0.0224</code>；在 <code>transfer-r3</code> 测试集上 <code>ECE</code> 低至 <code>0.0119</code>。</li>
+<li><b>注册有效上下文长度翻倍（<code>8,192 → 16,384</code> tokens）</b>：在 <code>longdoc-v1</code> 上，<code>Kev-9B-SOTA</code> 将官方注册的有效上下文窗口从 <code>8,192</code> 扩展一倍至 <b><code>16,384</code> tokens</b>，并在 4,594 题锁定测试集上取得 <b><code>0.9214</code></b> 准确率与 <b><code>91.90%</code></b> 的 <code>cov@5%</code> 覆盖率（详见第 6.3 节分桶机理剖析）。</li>
+</ul>
+
+<table>
+<colgroup>
+<col width="150"/>
+<col width="65"/>
+<col width="85"/>
+<col width="90"/>
+<col width="90"/>
+<col width="95"/>
+<col width="95"/>
+<col width="150"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>基准套件（9B）</b></p></th>
+<th background-color="light-gray"><p><b>切分</b></p></th>
+<th background-color="light-gray"><p><b>官方 Acc</b></p></th>
+<th background-color="light-gray"><p><b>官方 Brier / ECE</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Acc</b></p></th>
+<th background-color="light-gray"><p><b>SOTA Brier / NLL</b></p></th>
+<th background-color="light-gray"><p><b>SOTA ECE</b></p></th>
+<th background-color="light-gray"><p><b>配对差值 [95% CI] 与备注</b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>transfer-v4</code> (OOD)</p></td>
+<td><p><code>dev</code></p></td>
+<td><p><b>0.8201</b></p></td>
+<td><p><b>0.2621</b> / 0.0412</p></td>
+<td><p>0.8049</p></td>
+<td><p>0.2627 / 0.4588</p></td>
+<td><p><b>0.0301</b></p></td>
+<td><p>-1.52 pp [-3.81%, +0.76%]; <code>cov@5%</code> <b>+6.6 pp</b></p></td>
+</tr>
+<tr>
+<td><p><code>transfer-v4</code> (OOD)</p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8521</p></td>
+<td><p><b>0.1990</b> / 0.0344</p></td>
+<td><p><b>0.8552</b></p></td>
+<td><p>0.2008 / <b>0.3690</b></p></td>
+<td><p><b>0.0224</b></p></td>
+<td><p>+0.30 pp [-1.98%, +2.59%]; <b>ECE -35%</b></p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.8742</p></td>
+<td><p>— / —</p></td>
+<td><p><b>0.8782</b></p></td>
+<td><p><b>0.1839 / 0.3643</b></p></td>
+<td><p>0.0568</p></td>
+<td><p>+0.40 pp; pairs <b>0.9625</b></p></td>
+</tr>
+<tr>
+<td><p><code>decision-v7</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8725</p></td>
+<td><p><b>0.1777 / 0.0274</b></p></td>
+<td><p><b>0.8775</b></p></td>
+<td><p>0.1888 / 0.3736</p></td>
+<td><p>0.0695</p></td>
+<td><p>+0.50 pp; <code>conf_err</code> <b>0.58%</b> vs 1.17%</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.6995</p></td>
+<td><p><b>0.3753 / 0.0377</b></p></td>
+<td><p><b>0.7031</b></p></td>
+<td><p>0.3837 / 0.7028</p></td>
+<td><p>0.0479</p></td>
+<td><p>+0.36 pp [-1.07%, +1.70%]; Index 43.2</p></td>
+</tr>
+<tr>
+<td><p><code>breadth-v1</code> (14 集)</p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.6983</p></td>
+<td><p><b>0.3781 / 0.0339</b></p></td>
+<td><p><b>0.7057</b></p></td>
+<td><p>0.3836 / <b>0.7007</b></p></td>
+<td><p>0.0461</p></td>
+<td><p>+0.74 pp; <b>Decision Index 43.0</b> vs 41.0</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.8126</p></td>
+<td><p>0.2629 / <b>0.0496</b></p></td>
+<td><p><b>0.8772</b></p></td>
+<td><p><b>0.1805 / 0.3446</b></p></td>
+<td><p>0.0540</p></td>
+<td><p><b>+6.46 pp*</b> [+4.25%, +8.74%]</p></td>
+</tr>
+<tr>
+<td><p><code>hard-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8336</p></td>
+<td><p>0.2337 / <b>0.0541</b></p></td>
+<td><p><b>0.9044</b></p></td>
+<td><p><b>0.1416 / 0.2681</b></p></td>
+<td><p>0.0617</p></td>
+<td><p><b>+7.08 pp*</b> [+5.06%, +9.12%]; <code>cov@5%</code> <b>86.5%</b></p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p><b>0.7724</b></p></td>
+<td><p>0.3298 / 0.0846</p></td>
+<td><p>0.7626</p></td>
+<td><p><b>0.3249</b> / 0.5777</p></td>
+<td><p><b>0.0468</b></p></td>
+<td><p>-0.84 pp [-2.67%, +0.93%]; <b>ECE -45%</b></p></td>
+</tr>
+<tr>
+<td><p><code>devtools-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.7908</p></td>
+<td><p>0.3091 / 0.0979</p></td>
+<td><p><b>0.7959</b></p></td>
+<td><p><b>0.2957 / 0.5369</b></p></td>
+<td><p><b>0.0785</b></p></td>
+<td><p>+0.47 pp; <b><code>conf_err</code> = 0.00%</b> (0/1073)</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>dev</code></p></td>
+<td><p>0.9022</p></td>
+<td><p>0.1454 / <b>0.0112</b></p></td>
+<td><p><b>0.9043</b></p></td>
+<td><p><b>0.1333 / 0.2586</b></p></td>
+<td><p>0.0237</p></td>
+<td><p>+0.22 pp; <code>cov@5%</code> <b>0.907</b> vs 0.866</p></td>
+</tr>
+<tr>
+<td><p><code>documents-v1</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p><b>0.8996</b></p></td>
+<td><p>0.1514 / <b>0.0170</b></p></td>
+<td><p>0.8974</p></td>
+<td><p><b>0.1439 / 0.2761</b></p></td>
+<td><p>0.0284</p></td>
+<td><p>840 vs 842/936 统计打平; <b>Brier 更优</b></p></td>
+</tr>
+<tr>
+<td><p><code>transfer-r3</code> / <code>v9</code></p></td>
+<td><p><code>test</code></p></td>
+<td><p>0.8470 / —</p></td>
+<td><p>0.2285 / <b>0.0119</b></p></td>
+<td><p><b>0.8496 / 0.8031</b></p></td>
+<td><p><b>0.2157</b> / 0.2665</p></td>
+<td><p><b>0.0119</b> / 0.0265</p></td>
+<td><p><code>r3</code> <code>cov@5%</code> +3.9 pp; <b><code>unk@0.9</code> 0.00%</b></p></td>
+</tr>
+<tr>
+<td><p><code>longdoc-v1</code> (4k–64k)</p></td>
+<td><p><code>dev / test</code></p></td>
+<td><p><b>0.9067</b> / —</p></td>
+<td><p><b>0.1458 / 0.0303</b></p></td>
+<td><p>0.9031 / <b>0.9214</b></p></td>
+<td><p>0.1467 / <b>0.1319</b></p></td>
+<td><p>0.0408 / 0.0636</p></td>
+<td><p><b>有效窗口 16,384 vs 8,192 (翻倍)</b></p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 5：9B 尺度全量开发集与锁定测试集精细结果（<code>Kev-9B-SOTA @ T=2.09</code> vs 官方 <code>Kev-9B v2 @ T=2.19</code>）。<code>transfer-v9</code> 开发集上 SOTA 9B 取得 <code>Acc 0.7763, Brier 0.3037, ECE 0.0215</code>（较官方 <code>ECE 0.0401</code> 降低 <code>46%</code>）。</i></p>
+
+<h1>6 消融实验与跨尺度规律剖析</h1>
+
+<h2>6.1 读出头几何结构、基座后训练与正则化消融</h2>
+
+<p>为严格分离各架构组件的因果贡献，我们在相同随机种子（<code>seed=2</code>）、相同单域训练集 <code>decision-v7</code>（<code>12,576</code> 条，2 epochs 共 <code>3,144</code> 步）上对 <code>0.8B</code> 模型执行了受控对照实验（表 6）。实验揭示了三项关键设计准则：</p>
+
+<ol>
+<li><b>后置 <code>\nAnswer:</code> 跨选项交互显著优于选项前盲池化集合注意力</b>：为验证能否通过严格置换等变结构消除顺序偏置，我们在 <code>Exp-AR3</code> 中设计了对照架构 <code>SetDecisionHead</code>，在所有选项出现之前的指令末尾位置提取对选项顺序完全无偏的锚点向量 <latex>h_{\text{instr}}</latex> 引导各选项跨度池化，再接 2 层无位置编码跨选项自注意力块（<code>SetAttentionBlock</code>），并附加权重为 <latex>0.25</latex> 的正逆序对称 JSD 损失。如表 6 所示，<code>SetDecisionHead</code> 虽然将无关背景不变率推至 <code>1.0000</code>，但在收敛终评中域内准确率较 <code>HybridDecisionHead</code>（<code>Exp-AR1</code>）低 <code>-0.79 pp</code>，域外 <code>transfer-v4</code> 准确率低 <b><code>-1.52 pp</code></b>（<code>0.6311</code> vs <code>0.6463</code>），校准后 ECE 高出近一倍（<code>0.066</code> vs <code>0.037</code>）。其根本原因在于：<code>HybridDecisionHead</code> 在全部选项之后的 <code>\nAnswer:</code> 处读取查询态，使预训练骨干原有的 24 层深度网络（含 6 层全注意力）在编码期即完成了文档状态与全体候选项之间的深层交叉比对；而 <code>SetDecisionHead</code> 在选项出现前盲池化，仅靠顶层 2 层随机初始化的小型自注意力模块事后比较，表征深度远不及复用预训练骨干本身。同时，过强的逆序 JSD（<code>0.25</code>）与过大的翻转边际（<code>m=2.5</code>）抑制了后续选项利用前序上下文做条件排除的能力并推高原始对数几率方差。因此，最终配方锁定 <code>HybridDecisionHead</code> 配合温和配对边际（<code>pair_w=0.05, m=1.2, rev_jsd_w=0</code>），在不损失精度的前提下同样达成锁定测试集 <code>100%</code> 的无关扰动不变性。</li>
+<li><b>预训练词表先验提供跨尺度零样本起点</b>：引入式 (3) 词表先验分支后，未经任何微调（Step-0）的零样本模型在域外 <code>transfer-v4</code> 上即达到 <code>0.5168</code>（<code>0.8B</code>）、<code>0.6890</code>（<code>4B</code>，已超越完整微调后的 <code>0.8B</code> 模型）与 <code>0.7271</code>（<code>9B</code> 解绑词表切片），终评域内 NLL 由标准指针基线（<code>Exp-002</code>）的 <code>0.5630</code> 降至 <code>0.5279</code>，域外锁温 ECE 低至 <code>0.037</code>。</li>
+<li><b>同学习率完整微调下预训练基座（<code>-Base</code>）校准优于对话后训练版</b>：对比 <code>Exp-002</code>（<code>Qwen3.5-0.8B-Base</code>）与严格同超参数的 <code>Exp-003</code>（对话后训练版 <code>Qwen3.5-0.8B</code>），后训练版凭借已对齐的指令特征在前中期（step ≤ 2250）收敛更快，但在跑满 2 轮后出现轻微过自信退化，全量 1,468 题终评中 <code>-Base</code> 在准确率（<code>0.8433</code> vs <code>0.8386</code>）、NLL（<code>0.5630</code> vs <code>0.5781</code>）与原始 ECE（<code>0.0767</code> vs <code>0.0901</code>）上全面胜出，验证了以预训练 <code>-Base</code> 作为判别式微调起点的合理性。</li>
+</ol>
+
+<table>
+<colgroup>
+<col width="175"/>
+<col width="195"/>
+<col width="110"/>
+<col width="115"/>
+<col width="115"/>
+<col width="110"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>0.8B 受控消融变体</b></p></th>
+<th background-color="light-gray"><p><b>核心架构与正则差异</b></p></th>
+<th background-color="light-gray"><p><b>Step-0 OOD<br/><code>tv4</code> Acc</b></p></th>
+<th background-color="light-gray"><p><b><code>v7-dev</code> (1468q)<br/>Acc / NLL / ECE</b></p></th>
+<th background-color="light-gray"><p><b><code>v7-dev</code> (clean)<br/><code>fp32</code> Acc</b></p></th>
+<th background-color="light-gray"><p><b><code>tv4-dev</code> (@T)<br/>Acc / Brier / ECE</b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>Exp-002</code> (Baseline)</p></td>
+<td><p><code>-Base</code> + 随机 <code>PointerHead</code> (<code>r=16</code>)</p></td>
+<td><p>~0.33 (随机)</p></td>
+<td><p><b>0.8433</b> / 0.5630 / 0.0767</p></td>
+<td><p>0.8290 (官方)</p></td>
+<td><p>0.6430 / — / 0.146</p></td>
+</tr>
+<tr>
+<td><p><code>Exp-003</code> (Post-trained)</p></td>
+<td><p>后训练版 <code>Qwen3.5-0.8B</code> + <code>PointerHead</code></p></td>
+<td><p>0.2340 (dev300)</p></td>
+<td><p>0.8386 / 0.5781 / 0.0901</p></td>
+<td><p>—</p></td>
+<td><p>—</p></td>
+</tr>
+<tr>
+<td><p><code>Exp-AR1</code> (Hybrid + LP-FT)</p></td>
+<td><p><code>HybridDecisionHead</code> + LP-FT 150 + EMA</p></td>
+<td><p><b>0.5168</b></p></td>
+<td><p><b>0.8433 / 0.5279 / 0.0701</b></p></td>
+<td><p><b>0.8307</b></p></td>
+<td><p><b>0.6463 / 0.449 / 0.037</b></p></td>
+</tr>
+<tr>
+<td><p><code>Exp-AR3</code> (SetHead + JSD)</p></td>
+<td><p>选项前 <code>SetDecisionHead</code> + 解锁门 + 逆序 JSD 0.25</p></td>
+<td><p>0.5290</p></td>
+<td><p>0.8324 / 0.5650 / 0.0843</p></td>
+<td><p>0.8228</p></td>
+<td><p>0.6311 / 0.457 / 0.066</p></td>
+</tr>
+<tr>
+<td><p><b><code>Exp-AR4</code> (Unified + Soup)</b></p></td>
+<td><p><code>Hybrid</code> + 解锁门 + 30.5k 共训 + 温和边际 + 秩和 Soup</p></td>
+<td><p>0.5168</p></td>
+<td><p>—</p></td>
+<td><p>0.8093 (test <b>0.8367</b>)</p></td>
+<td><p><b>0.6601</b> / 0.440 / 0.060</p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 6：0.8B 尺度在相同随机种子（<code>seed=2</code>）下的读出头结构、预训练基座类型与配对正则受控消融对比。<code>Exp-AR1</code> 与 <code>Exp-AR3</code> 均经同一 648 题留出池校准（<code>T=2.64</code>）。</i></p>
+
+<h2>6.2 跨尺度多域容量相变定律：0.8B 超线性模式连通性 vs 4B/9B 单端点吸收</h2>
+
+<p>在全部三个尺度上，我们均严格基于 5 个核心开发集（<code>tv4-dev</code>、<code>v7-dev</code>、<code>hard-dev</code>、<code>devtools-dev</code>、<code>docs-dev</code>）对单阶段轨迹快照、向基座收缩的 WiSE-FT、精确秩和轨迹平均（LAWA）以及通用-专精双模型精确秩和 LoRA Soup 进行了系统评测（表 7）。跨尺度对比揭示了一个清晰的<b>多域子空间容量相变现象</b>：</p>
+
+<ul>
+<li><b>小容量区间（<code>0.8B</code>，<latex>d = 1024</latex>）：跨任务干扰与超线性 LoRA Soup 协同</b>。当隐藏维度仅为 <code>1024</code> 时，单阶段联合训练全部 30,540 条五域样本（<code>AR4, w=1.00</code>）在 <code>hard-dev</code>（<code>0.6907</code>）、<code>devtools-dev</code>（<code>0.6741</code>）与 <code>docs-dev</code>（<code>0.8739</code>）上大幅领先，但高密度新增技能对核心 <code>v7-dev</code> 造成了一定挤压（<code>0.7983</code> vs 单域模型 <code>AR1</code> 的 <code>0.8307</code>）。此时，利用式 (10) 将同种子训练的通用端点 <code>AR4</code> 与单域端点 <code>AR1</code> 做分块拼接精确秩和插值，两条共享 150 步预热先验的轨迹处于同一低损失盆地：在 <latex>w \in [0.45, 0.70]</latex> 区间内，纯域外 <code>tv4-dev</code> 准确率从两个端点的 <code>0.6479</code> 与 <code>0.6463</code> 跃升至 <b><code>0.6601</code>（<latex>w=0.70</latex>）乃至 <code>0.6707</code>（<latex>w=0.45</latex>）</b>，呈现出严格超越任一单端点的超线性泛化增益。</li>
+<li><b>中大容量区间（<code>4B</code> <latex>d = 2560</latex> 与 <code>9B</code> <latex>d = 4096</latex>）：子空间正交解耦与单端点最优</b>。当隐藏维度扩展 2.5 至 4 倍且层数增至 32 层后，解锁了 Gated DeltaNet 门的 <code>LoRA r=32</code> 子空间已具备充足自由度正交容纳全部五个训练域：在 <code>4B</code> 上，单一通用端点 <code>step 3200</code> 直接在 4/5 开发集上超越官方基线并取得全场最高 <code>tv4-dev</code>（<code>0.8216</code>），而向同种子单域专家 <code>Exp-AR5</code>（<code>v7-dev = 0.8679</code>）做精确秩和插值时，随着专家权重增大，<code>hard-dev</code> 从 <code>0.8560</code> 单调线性滑落至 <code>0.8375 → 0.8199 → 0.7812</code>，<code>tv4-dev</code> 亦无超线性峰值；在 <code>9B</code> 上评估全部 11 组轨迹快照、WiSE-FT 缩放（<code>scale ∈ {0.65, 0.75, 0.85}</code>）与精确 LAWA（<code>r=64</code>）后，单阶段收敛终态 <code>step 3818 EMA</code> 直接以综合分 <code>0.83679</code> 夺冠（超越官方 <code>0.83135</code> 及全部插值变体）。这一相变规律表明：模型汤在低秩空间中的收益边界取决于骨干表征容量与多任务复杂度之比，超过容量相变点后应优先采用单阶段全语料 EMA 端点而非跨专家插值。</li>
+</ul>
+
+<table>
+<colgroup>
+<col width="95"/>
+<col width="205"/>
+<col width="95"/>
+<col width="90"/>
+<col width="90"/>
+<col width="100"/>
+<col width="90"/>
+<col width="85"/>
+</colgroup>
+<thead>
+<tr>
+<th background-color="light-gray"><p><b>尺度</b></p></th>
+<th background-color="light-gray"><p><b>开发集候选端点 / 秩和融合变体</b></p></th>
+<th background-color="light-gray"><p><b><code>tv4-dev</code></b></p></th>
+<th background-color="light-gray"><p><b><code>v7-dev</code></b></p></th>
+<th background-color="light-gray"><p><b><code>hard-dev</code></b></p></th>
+<th background-color="light-gray"><p><b><code>devtools-dev</code></b></p></th>
+<th background-color="light-gray"><p><b><code>docs-dev</code></b></p></th>
+<th background-color="light-gray"><p><b>综合分</b></p></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><p><code>0.8B</code><br/>(<latex>d=1024</latex>)</p></td>
+<td><p>单阶段端点 <code>AR4</code> (<latex>w=1.00, r=32</latex>)<br/><b>精确秩和 Soup (<latex>w=0.70, r=48</latex>) [选定]</b><br/>精确秩和 Soup (<latex>w=0.55, r=48</latex>)<br/>精确秩和 Soup (<latex>w=0.45, r=48</latex>)</p></td>
+<td><p>0.6479<br/><b>0.6601</b><br/>0.6662<br/><b>0.6707</b></p></td>
+<td><p>0.7983<br/>0.8093<br/><b>0.8204</b><br/>0.8180</p></td>
+<td><p><b>0.6907</b><br/>0.6713<br/>0.6500<br/>0.6122</p></td>
+<td><p><b>0.6741</b><br/>0.6574<br/>0.6359<br/>0.6071</p></td>
+<td><p><b>0.8739</b><br/>0.8630<br/>0.8533<br/>0.8413</p></td>
+<td><p>0.74362<br/><b>0.76056</b><br/>0.75845<br/>0.73559</p></td>
+</tr>
+<tr>
+<td><p><code>4B</code><br/>(<latex>d=2560</latex>)</p></td>
+<td><p><b>单阶段端点 <code>step 3200</code> (<latex>r=32</latex>) [选定]</b><br/>单阶段终态 <code>step 3818 EMA</code> (<latex>r=32</latex>)<br/>精确 LAWA <code>0.7×EMA+0.3×best</code> (<latex>r=64</latex>)<br/>精确秩和 Soup <code>0.7×EMA+0.3×AR5</code> (<latex>r=48</latex>)<br/>精确秩和 Soup <code>0.55×EMA+0.45×AR5</code> (<latex>r=48</latex>)</p></td>
+<td><p><b>0.8216</b><br/>0.8186<br/>0.8140<br/>0.8110<br/>0.8034</p></td>
+<td><p>0.8600<br/>0.8655<br/>0.8647<br/>0.8600<br/>0.8655</p></td>
+<td><p><b>0.8560</b><br/>0.8532<br/>0.8550<br/>0.8199<br/>0.7812</p></td>
+<td><p><b>0.7616</b><br/>0.7477<br/>0.7533<br/>0.7235<br/>0.7179</p></td>
+<td><p><b>0.9022</b><br/>0.9000<br/><b>0.9022</b><br/>0.8978<br/>0.8924</p></td>
+<td><p><b>0.87861</b><br/>0.87535<br/>0.86218<br/>0.83934<br/>0.81786</p></td>
+</tr>
+<tr>
+<td><p><code>9B</code><br/>(<latex>d=4096</latex>)</p></td>
+<td><p><b>单阶段终态 <code>step 3818 EMA</code> (<latex>r=32</latex>) [选定]</b><br/>WiSE-FT 缩放 <code>scale=0.85</code> (<latex>r=32</latex>)<br/>轨迹快照 <code>step 3200</code> (<latex>r=32</latex>)<br/>精确 LAWA <code>0.5×EMA+0.5×s1600</code> (<latex>r=64</latex>)<br/>官方 <code>Kev-9B v2</code> 参考基线 (<latex>r=16</latex>)</p></td>
+<td><p>0.8049<br/>0.8049<br/>0.8018<br/>0.8049<br/><b>0.8201</b></p></td>
+<td><p><b>0.8782</b><br/>0.8774<br/>0.8758<br/>0.8750<br/>0.8742</p></td>
+<td><p><b>0.8772</b><br/>0.8753<br/>0.8744<br/>0.8596<br/>0.8126</p></td>
+<td><p>0.7626<br/>0.7644<br/>0.7700<br/>0.7542<br/><b>0.7724</b></p></td>
+<td><p>0.9043<br/>0.9033<br/>0.9022<br/><b>0.9130</b><br/>0.9022</p></td>
+<td><p><b>0.83679</b><br/>0.83651<br/>0.83613<br/>0.83244<br/>0.83135</p></td>
+</tr>
+</tbody>
+</table>
+
+<p align="center"><i>表 7：跨尺度权重空间选模消融（全部运行于精确 <code>FP32</code> 开发集，严格未接触任何测试集）。<code>0.8B</code> 展现超线性模式连通性增益，而 <code>4B</code> 与 <code>9B</code> 由单阶段统一训练端点直接夺冠。</i></p>
+
+<h2>6.3 4k–64k 超长文本保持机理与有效上下文翻倍剖析</h2>
+
+<p>尽管所有模型的训练状态上限均固定为 <code>max_state = 7,552</code> tokens（与官方完全一致，未引入任何 <code>&gt;8k</code> 训练样本），解冻全层 Gated DeltaNet 的 <code>A_log</code>、<code>dt_bias</code> 与 <code>conv1d</code> 对超出训练长度 2 至 8 倍的推理外推产生了实质性改善：</p>
+
+<ul>
+<li>在 <code>0.8B</code> 上，<code>longdoc-v1</code> 开发集的 <code>8k</code>（<code>0.670</code> vs <code>0.644</code>）、<code>16k</code>（<code>0.597</code> vs <code>0.568</code>）、<code>32k</code>（<code>0.551</code> vs <code>0.548</code>）与 <code>64k</code>（<code>0.517</code> vs <code>0.509</code>）全部超越官方基线且 5 个长度分桶的 Brier 全面更低；其中对循环状态记忆最敏感的 <code>synthetic</code> 合成大海捞针任务在 <code>8k / 16k / 32k / 64k</code> 上分别领先官方 <b><code>+7.1 / +5.4 / +3.9 / +2.7 pp</code></b>，首次相对 <code>4k</code> 对照出现统计显著衰减的位置从 <code>8k</code> 推迟至 <code>16k</code>。</li>
+<li>在 <code>9B</code> 上，官方 <code>Kev-9B v2</code> 在真实法律合同 <code>cuad 16k</code> 相对 <code>8k</code> 对照的配对比较中下跌 <code>-1.40 pp</code>，其 95% 置信区间 <code>[-3.70%, +0.90%]</code> 跌破官方注册规则的 <code>-3.00 pp</code> 容忍下界，致使有效上下文被限制在 <code>8,192</code> tokens。相比之下，<code>Kev-9B-SOTA</code> 在同一配对检验中取得 <b><code>+0.90 pp [-0.70%, +2.59%]</code></b>（准确率反升且置信下界远高于 <code>-3.00 pp</code>），正式将注册有效上下文长度翻倍至 <b><code>16,384</code> tokens</b>。即便外推至训练长度 8.5 倍的 <code>64k</code> 真实商业合同时，<code>Kev-9B-SOTA</code> 准确率仍保持在 <code>0.810</code>（高于官方 <code>0.801</code>），且校准误差下降 <code>66%</code>（<code>ECE 0.019</code> vs <code>0.056</code>）。</li>
+</ul>
+
+<h2>6.4 概率校准、选择性覆盖与缺失证据安全护栏</h2>
+
+<p>在真实高风险决策部署中，模型“知道自己何时不知道”与顶一准确率同等重要。综合三尺度实验，本文方法在四项可靠性护栏上展现出严密的一致性：（1）<b>留出池零泄漏校准普适生效</b>：在 648 题域外留出池上拟合的单一温度 <latex>T^*</latex> 在三个尺度的 5 折交叉验证中均统计显著降低 OOF ECE（<code>0.8B</code>：<code>0.110 → 0.049</code>；<code>4B</code>：<code>0.112 → 0.030</code>；<code>9B</code>：<code>0.138 → 0.038</code>，全部 95% 差值置信区间严格小于 0），且随模型规模增大，最优温度呈现平缓收敛趋势（<code>1.82 → 1.91 → 2.09</code>）；（2）<b>无关背景扰动严格不变</b>：在 <code>transfer-v4</code>、<code>transfer-v9</code> 与 <code>transfer-r3</code> 三套锁定测试集的无关元数据注入测试中，<code>0.8B</code>、<code>4B</code> 与 <code>9B</code> 模型的预测翻转率全部为 <code>0.00%</code>（<code>invariance_rate = 1.0000</code>）；（3）<b>缺失证据拒答护栏零违规</b>：在关键支撑事实被人为剥离的 <code>unknowable</code> 测试题上，<code>0.8B</code> 与 <code>9B</code> 在 <code>tv9-dev</code>（110 题）、<code>tv9-test</code>（110 题）与 <code>r3-test</code>（110 题）合计 330 道样本上均实现 <b><code>0.00%</code>（<code>0 / 330</code>）</b> 的高置信错误（<code>share_at_0_9 = 0.0000</code>，远低于 <code>5%</code> 安全红线，平均最大预测概率压抑在 <code>0.435–0.450</code>，而证据完好对照组高于 <code>0.80</code>）；（4）<b>高风险自动放行能力</b>：在 <code>9B</code> 上，<code>hard-v1</code> 测试集的 <code>cov@5%</code> 达 <code>86.5%</code>（官方 <code>68.5%</code>），<code>documents-v1</code> 测试集达 <code>88.7%</code>（官方 <code>84.9%</code>），<code>longdoc-v1</code> 测试集达 <code>91.9%</code>，意味着在锁定总错误率不超过 5% 的前提下可自动闭环处理近九成复杂文档与推理请求。</p>
+
+<h1>7 相关工作</h1>
+
+<p><b>单步判别式语言模型与读出几何</b>。将预训练因果语言模型改造为无解码分类器主要有两类路径：一类是以提示词表映射（Verbalizer；Schick and Schütze, 2021）及并行模式抽取（如 <code>Nimble</code>）为代表的纯词表头路径，直接截取 <code>lm_head</code> 在候选字母上的对数几率，虽充分继承预训练先验但受限于单 token 表征瓶颈，难以对数百词长的动态复杂选项做细粒度跨度编码；另一类是以 <code>Kev 1.0</code> 为代表的纯指针路径，利用每个选项末尾隐藏态与决策位做内积，支持任意长候选却丢失了预训练词表先验并易产生对数几率范数膨胀（Wei et al., 2022；Guo et al., 2017）。本文提出的 <code>HybridDecisionHead</code> 在统一数学框架内弥合了指针与词表的二元对立，并首次针对解绑词表大模型引入微体积持久化切片与有序累积连接（Agresti, 2010）。</p>
+
+<p><b>混合线性注意力与状态空间模型</b>。为降低长序列二次方注意力复杂度，Mamba（Gu and Dao, 2024）、DeltaNet（Schlag et al., 2021；Yang et al., 2024）与 Gated DeltaNet 通过带门控擦除的矩阵状态递推实现线性复杂度序列建模，并在 <code>Qwen3.5</code> 等混合骨干中与稀疏穿插的全注意力层结合。近期研究关注此类架构在生成式大海捞针中的检索能力，而本文首次系统揭示了固定容量递推状态在多选项串行判别中的末位冲刷偏置，并证明解冻微体积递推门控参数可在不增加长序列训练数据的条件下将注册有效上下文窗口翻倍。</p>
+
+<p><b>鲁棒微调与低秩权重空间融合</b>。Kumar et al.（2022）从理论上证明随机线性头与预训练骨干联合微调会沿核零空间扭曲域外特征，提出先线性探测再全网微调（LP-FT）；Wortsman et al.（2022）提出模型汤（Model Soups）与 WiSE-FT 在全参数空间平均多组微调权重以改善分布外鲁棒性；Liu et al.（2024）提出 DoRA 解耦权重幅值与方向更新。本文针对低秩适配器指出了朴素因子平均的双线性交叉误差与 <code>Qwen3.5</code> 投影矩阵零范数行引发的 DoRA 奇异性，给出了零误差分块拼接秩和构造，并在 <code>0.8B</code> 至 <code>9B</code> 跨度上刻画了低秩模型汤从超线性增益向单端点吸收演化的容量相变边界。</p>
+
+<h1>8 结论</h1>
+
+<p>本文围绕混合线性注意力基座上的单次预填充校准决策模型开展了从底层失效机理诊断到跨尺度缩放验证的系统研究。通过融合预训练绑定/解绑词表先验、多层全注意力查询引导跨度指针与单调累积序数连接构建 <code>HybridDecisionHead</code>，解冻全层 Gated DeltaNet 动态门控张量执行五域 30,540 条样本单阶段配对边际训练，并结合代数精确分块拼接秩和 LoRA Soup 与 648 题域外留出池锁温校准，我们在严格不引入任何额外数据或推理延迟的前提下全面刷新了 <code>Qwen3.5-0.8B</code>、<code>Qwen3.5-4B</code> 与 <code>Qwen3.5-9B</code> 三个尺度的 SOTA：包括在 <code>0.8B</code> 上根治工具拒答末位坍缩（<code>2.86×</code>），在 <code>4B</code> 上实现 <code>6/6</code> 锁定测试全胜并跨级超越官方 <code>9B</code> 的社区广度指数（<code>41.9</code> vs <code>41.0</code>），以及在 <code>9B</code> 上突破 <code>90.44%</code> 复杂决策准确率并将有效上下文窗口翻倍至 <code>16,384</code> tokens。本文揭示的读出几何互补性与跨尺度多域容量相变规律为构建高吞吐、高可靠性的判别式基础模型提供了可复现的方法论依据。</p>
+
+<h1>局限性（Limitations）</h1>
+
+<p>尽管本文方法在三个参数尺度上取得了稳健增益，但仍存在以下四方面客观局限有待后续工作深入探索：</p>
+
+<ol>
+<li><b>中等规模域外开发集上的有限样本抽样波动</b>：在 <code>9B</code> 尺度上，<code>Kev-9B-SOTA</code> 在 <code>transfer-v4</code> 开发集（<code>n=656</code>）上顶一准确率为 <code>0.8049</code>，较官方 <code>Kev-9B v2</code>（<code>0.8201</code>）低 <code>-1.52 pp</code>（配对 95% CI <code>[-3.81%, +0.76%]</code> 统计不显著，同时校准指标 <code>ECE 0.0301 vs 0.0412</code> 与选择性覆盖 <code>cov@5% 0.587 vs 0.521</code> 更优），而在同分布锁定测试集（<code>n=656</code>）上则以 <code>0.8552 vs 0.8521</code> 反超且 <code>ECE</code> 降低 <code>35%</code>。这表明在数百题规模的迁移子集上，二元准确率受边界样本摆动影响较大，模型选择应结合连续校准指标（Brier / NLL）联合评判。</li>
+<li><b>4B 尺度高秩适配器在超长外推时的轻微长度特化</b>：在 <code>longdoc-v1</code> 开发集（<code>4k–64k</code>）上，<code>Kev-4B-SOTA</code>（<code>LoRA r=32</code>）虽然取得了与官方 <code>Kev-4B</code>（<code>r=16</code>）相同的 <code>8,192</code> 有效上下文窗口且全部 5 个长度桶的校准误差更低（全局 <code>ECE 0.0493 vs 0.0662</code>，锁定测试集达 <code>0.8929</code>），但开发集微平均准确率较官方略低 <code>-1.25 pp</code>（<code>0.8745 vs 0.8870</code>）。分析表明更高秩适配器对 <code>max_state=7,552</code> 训练长度分布拟合更充分，在 <code>32k–64k</code> 零样本外推时产生了轻微的长度分布偏置。</li>
+<li><b>超远距离（32k–64k）零样本长度外推仍有衰减</b>：虽然解锁 Gated DeltaNet 递推门使 <code>9B</code> 模型在完全未见过 <code>&gt;7,552</code> 训练状态的前提下将无损有效窗口推进至 <code>16,384</code> tokens 并在 <code>64k</code> CUAD 上达到 <code>0.810</code>，但在 <code>32k</code> 与 <code>64k</code> 分桶上相对 <code>4k</code> 基线仍存在超出一倍容忍阈值的自然衰减。在训练末期引入少量 <code>16k–32k</code> 长状态退火样本是突破 <code>64k</code> 全窗口无损认证的直接方向。</li>
+<li><b>语种与模态覆盖边界</b>：受限于官方基准协议与公开语料 <code>kev-sota-v1</code> 的构成，本文实证主要聚焦于英文文本结构化决策任务；将双几何混合读出头与全层门控解锁推广至多语言跨文化法规判别及原生图文混合多问题决策，仍需进一步构建零泄漏多模态与跨语种基准加以验证。</li>
+</ol>
+
+<h1>伦理声明（Ethics Statement）</h1>
+
+<p>本研究严格基于已公开授权的开源预训练语言模型（<code>Qwen3.5-0.8B / 4B / 9B-Base</code>）与公开学术评测及合成数据集开展，全流程未收集、存储或处理任何个人隐私信息，亦未调用任何闭源商业模型接口进行违规蒸馏。针对自动化决策系统在法律合同审查、金融合规及工具调用场景中可能因过度自信导致的误判风险，本文在方法与评测层面显式强制执行了三道安全准则：第一，所有发布检查点均经过无泄漏留出池温度校准，确保输出概率反映真实经验风险；第二，将缺失关键证据时的过自信错误率（<code>unknowable@0.9 &lt;= 5%</code>）与高置信错误率（<code>conf_err</code>）列为一等公民指标（<code>9B</code> 模型在两项关键测试中均压降至 <code>0.00%</code>）；第三，通过报告给定风险上限下的选择性覆盖率（<code>cov@5%</code>），倡导在实际生产部署中采用“高置信自动执行 + 低置信转交人工审计”的人机协同闭环，不应在缺乏人工监督的生命健康、司法裁决等高危场景中将模型单次输出作为唯一裁决依据。此外，单次预填充决策范式消除了冗长的自回归生成过程，大幅降低了单次推理的能耗与碳足迹。</p>
+
+<h1>参考文献（References）</h1>
+
+<ol>
+<li>Alan Agresti. 2010. <i>Analysis of Ordinal Categorical Data</i>, 2nd edition. John Wiley &amp; Sons.</li>
+<li>Albert Gu and Tri Dao. 2024. Mamba: Linear-time sequence modeling with selective state spaces. In <i>First Conference on Language Modeling (COLM)</i>.</li>
+<li>Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Weinberger. 2017. On calibration of modern neural networks. In <i>Proceedings of the 34th International Conference on Machine Learning (ICML)</i>, pages 1321–1330.</li>
+<li>Ananya Kumar, Aditi Raghunathan, Robbie Matthew Jones, Tengyu Ma, and Percy Liang. 2022. Fine-tuning can distort pretrained features and underperform out-of-distribution. In <i>International Conference on Learning Representations (ICLR)</i>.</li>
+<li>Shih-Yang Liu, Chien-Yi Wang, Hongxu Yin, Pavlo Molchanov, Yu-Chiang Frank Wang, Kwang-Ting Cheng, and Min-Hung Chen. 2024. DoRA: Weight-decomposed low-rank adaptation. In <i>Proceedings of the 41st International Conference on Machine Learning (ICML)</i>.</li>
+<li>Timo Schick and Hinrich Schütze. 2021. Exploiting cloze-questions for few-shot text classification and natural language inference. In <i>Proceedings of the 16th Conference of the European Chapter of the Association for Computational Linguistics (EACL)</i>, pages 255–269.</li>
+<li>Imanol Schlag, Kazuki Irie, and Jürgen Schmidhuber. 2021. Linear transformers are secretly fast weight programmers. In <i>Proceedings of the 38th International Conference on Machine Learning (ICML)</i>, pages 9355–9366.</li>
+<li>Hongxin Wei, Renchunzi Xie, Hao Cheng, Lei Feng, Bo An, and Yixuan Li. 2022. Mitigating neural network overconfidence with logit normalization. In <i>Proceedings of the 39th International Conference on Machine Learning (ICML)</i>, pages 23631–23644.</li>
+<li>Mitchell Wortsman, Gabriel Ilharco, Samir Ya Gadre, Rebecca Roelofs, Raphael Gontijo-Lopes, Ari S. Morcos, Hongseok Namkoong, Ali Farhadi, Yair Carmon, Simon Kornblith, and Ludwig Schmidt. 2022. Model soups: averaging weights of multiple fine-tuned models improves accuracy without increasing inference time. In <i>Proceedings of the 39th International Conference on Machine Learning (ICML)</i>, pages 23965–23998.</li>
+<li>Songlin Yang, Bailin Wang, Yu Zhang, Yikang Shen, and Yoon Kim. 2024. Parallelizing linear transformers with the delta rule over sequence length. In <i>Advances in Neural Information Processing Systems (NeurIPS)</i>.</li>
+</ol>

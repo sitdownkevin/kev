@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from kev.data import EVAL_ONLY  # noqa: E402
 from kev.model import MAX_TRAIN_STATE_8K, training_context  # noqa: E402
-from kev.suite import digest, load_split, read_manifest, validate_training, write_json, write_jsonl  # noqa: E402
+from kev.suite import digest, load_split, read_jsonl, read_manifest, validate_training, write_json, write_jsonl  # noqa: E402
+from kev.transfer_v9 import QWEN35  # noqa: E402
 
 
 def sample_pair_safe(records: list[dict], target_n: int, rng: random.Random) -> list[dict]:
@@ -63,7 +64,7 @@ def main():
         dev_records.extend(sample_pair_safe(dv, a.dev_per_suite, rng))
 
     night2_path = Path("evals/night2/dates_unknowable.jsonl")
-    night2 = [json.loads(line) for line in night2_path.open(encoding="utf-8") if line.strip()]
+    night2 = read_jsonl(night2_path)
     print(f"loaded {len(night2):6d} train records from {night2_path}", flush=True)
     train_records.extend(night2)
 
@@ -79,9 +80,7 @@ def main():
 
     base_revs = {
         **dict(read_manifest("evals/v7/decision-v7")["base_revisions"]),
-        "Qwen/Qwen3.5-0.8B-Base": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
-        "Qwen/Qwen3.5-4B-Base": "1001bb4d826a52d1f399e183466143f4da7b741b",
-        "Qwen/Qwen3.5-9B-Base": "68c46c4b3498877f3ef123c856ecfde50c39f404",
+        **QWEN35,
     }
     manifest = {
         "version": out_dir.name,

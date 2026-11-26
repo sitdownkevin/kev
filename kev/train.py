@@ -23,7 +23,7 @@ from .device import DEVICE_HELP, DEVICES, allocated_bytes, empty_cache, select, 
 from .data import EVAL_ONLY, build, augment, load_records, materialize, none_pair, source_seed
 from .metrics import ece
 from .suite import SYNTHETIC_SOURCES, digest, load_split, read_json, read_manifest, validate_training, write_json
-from .model import MAX_STATE, MAX_TRAIN_STATE, DecisionModel, fits, load_tokenizer, rows_of, training_context, user_tokens
+from .model import MAX_PACKED, MAX_STATE, MAX_TRAIN_STATE, DecisionModel, fits, load_tokenizer, rows_of, training_context, user_tokens
 
 
 # --- losses -----------------------------------------------------------------------------------------------------------
@@ -104,7 +104,7 @@ def training_requests(a, tok, manifest, holdout):
     if not manifest or a.data:
         # frozen suites are filtered to the training context when they are frozen (kev.suite.select_unique); records built
         # on the fly here are not, so apply the same rule instead of letting the strict encoder abort the run (issue #5)
-        kept = [r for r in reqs if fits(materialize(r), tok, coded_options=(a.head_type != "pointer"), **training_context(a.max_state))]
+        kept = [r for r in reqs if fits(materialize(r), tok, coded_options=(getattr(a, "head_type", "pointer") != "pointer"), **training_context(a.max_state))]
         if len(kept) < len(reqs):
             c = training_context(a.max_state)
             print(f"dropped {len(reqs) - len(kept)} of {len(reqs)} records that exceed the training context "
@@ -251,7 +251,7 @@ def microbatch_plan(reqs, a, world, rank, pairs=None, shapes=None):
         m = math.ceil(len(step) / (world * a.batch))   # micro-batches per rank: accum, fewer in a short last step
         step += step[:max(0, world * m - len(step))]    # so no micro-batch is empty; the repeats count in len(step), the
                                                          # step's loss normaliser, as rank_share's do in the plain path
-        if a.pair_w > 0:
+        if getattr(a, "pair_w", 0.0) > 0:
             pcost = {}
             for r in step:
                 pid = (r.get("_meta") or {}).get("pair_id")
@@ -329,7 +329,7 @@ def record_variants(req, a, epoch, pairs=None):
     in pairs (by id(), none_pairs) get theirs. encode_batch trains them; plan_shapes measures them."""
     pid = (req.get("_meta") or {}).get("pair_id")
     item_rng = random.Random(source_seed(a.seed, f"{epoch}:{req['_meta']['id']}"))
-    if a.pair_w > 0 and pid:
+    if getattr(a, "pair_w", 0.0) > 0 and pid:
         aug_rng = random.Random(source_seed(a.seed, f"{epoch}:pair:{pid}"))
         variants = [augment(req, aug_rng, p_none=0.0, p_none_distract=a.p_none_distract, p_distract=a.p_distract)]
     else:
@@ -344,7 +344,7 @@ def record_variants(req, a, epoch, pairs=None):
 
 def attach_reversed_choices(rec, model, tok, a, limits, max_packed, req_id, epoch):
     """Append antipodally reversed Choice branches ([K-1..0]) onto `rec` in the same shared_prefix pass when within max_packed."""
-    if a.rev_jsd_w <= 0:
+    if getattr(a, "rev_jsd_w", 0.0) <= 0:
         return rec, None
     rev_rng = random.Random(source_seed(a.seed, f"{epoch}:{req_id}:rev"))
     if rev_rng.random() >= a.perm_frac:
@@ -372,7 +372,7 @@ def attach_reversed_choices(rec, model, tok, a, limits, max_packed, req_id, epoc
         enc_cand = model.encode(tok, cand, strict=True, **limits)
     except ValueError:
         return rec, None
-    if enc_cand["state_tokens"] > a.rev_max_state or len(enc_cand["ids"]) > max_packed:
+    if enc_cand["state_tokens"] > getattr(a, "rev_max_state", 512) or len(enc_cand["ids"]) > max_packed:
         return rec, None
     return cand, enc_cand
 
@@ -384,7 +384,7 @@ def plan_shapes(model, tok, a, reqs, epoch, pairs, state_tokens):
     limits = {"max_state": c["max_state"], "max_branch": c["max_branch"]}
     def var_branches(r, v_idx, v):
         rec = materialize(v)
-        if v_idx == 0 and a.rev_jsd_w > 0 and state_tokens[id(r)] <= a.rev_max_state:
+        if v_idx == 0 and getattr(a, "rev_jsd_w", 0.0) > 0 and state_tokens[id(r)] <= getattr(a, "rev_max_state", 512):
             rec_empty, _ = attach_reversed_choices({**rec, "state": ""}, model, tok, a, limits, c["max_packed"] - state_tokens[id(r)] + 1, r["_meta"]["id"], epoch)
             rec = {**rec, "questions": rec_empty["questions"]}
         return [len(row["ids"]) for row in rows_of(model.encode(tok, {**rec, "state": ""}, **limits))[2]]
@@ -402,7 +402,7 @@ def encode_batch(model, tok, a, chunk, epoch, pairs=None):
         for v_idx, v in enumerate(variants):
             rec = materialize(v)
             enc = None
-            if v_idx == 0 and a.rev_jsd_w > 0 and not a.row_budget:
+            if v_idx == 0 and getattr(a, "rev_jsd_w", 0.0) > 0 and not a.row_budget:
                 rec, enc = attach_reversed_choices(rec, model, tok, a, limits, c["max_packed"], meta["id"], epoch)
             if enc is None:
                 enc = model.encode(tok, rec, strict=True, **limits)
@@ -450,7 +450,7 @@ def counterfactual_pair_terms(batch, logits_b, a, dev):
             if ka != kb and ka in qb["keys"] and kb in qa["keys"]:
                 lpa, lpb = F.log_softmax(za, -1), F.log_softmax(zb, -1)
                 delta = (lpa[qa["keys"].index(ka)] - lpa[qa["keys"].index(kb)]) + (lpb[qb["keys"].index(kb)] - lpb[qb["keys"].index(ka)])
-                total = total + F.softplus(a.pair_margin - 0.5 * delta)
+                total = total + F.softplus(getattr(a, "pair_margin", 2.5) - 0.5 * delta)
                 n_terms += 1
             elif ka == kb and set(qa["keys"]) == set(qb["keys"]):
                 lpa = F.log_softmax(za, -1)
@@ -477,7 +477,7 @@ def counterfactual_pair_terms(batch, logits_b, a, dev):
             ip_sh = torch.tensor([qp["keys"].index(k) for k in shared], device=dev, dtype=torch.long)
             ia_sh = torch.tensor([qa["keys"].index(k) for k in shared], device=dev, dtype=torch.long)
             delta_none = (za[ia_nk] - torch.logsumexp(za[ia_sh], dim=0)) - (zp[ip_nk] - torch.logsumexp(zp[ip_sh], dim=0))
-            total = total + F.softplus(a.none_margin - 0.5 * delta_none)
+            total = total + F.softplus(getattr(a, "none_margin", 2.0) - 0.5 * delta_none)
             n_terms += 1
 
     return total, n_terms
@@ -518,7 +518,7 @@ def batch_loss(model, a, batch, dev, anchors, anchor_sources, autocast):
         terms["ce"] += ce.item(); loss = loss + ce
         if rev_jsds:
             rjsd = sum(rev_jsds) / len(rev_jsds) * v.share
-            loss = loss + a.rev_jsd_w * rjsd
+            loss = loss + getattr(a, "rev_jsd_w", 0.0) * rjsd
             terms["kl"] += rjsd.item(); terms["kl_n"] += v.share
         if anchors and v.request_id in anchors and (anchor_sources is None or v.source in anchor_sources):
             kls = [t for t in (anchor_loss(logits[i].float(), qs[i], anchors[v.request_id].get(qs[i]["qid"]), dev) for i in orig_indices) if t is not None]
@@ -528,10 +528,10 @@ def batch_loss(model, a, batch, dev, anchors, anchor_sources, autocast):
         logits = logits_b[batch.index(v)]
         kls = [permutation_kl(z1.float(), z2.float(), perm, dev) for z1, z2, perm in zip(logits, logits2, v.permuted[1]) if perm is not None]
         kl = sum(kls) / len(kls); loss = loss + a.perm_kl * kl; terms["kl"] += kl.item(); terms["kl_n"] += 1
-    if a.pair_w > 0:
+    if getattr(a, "pair_w", 0.0) > 0:
         p_loss, p_n = counterfactual_pair_terms(batch, logits_b, a, dev)
         if p_n > 0:
-            loss = loss + a.pair_w * p_loss
+            loss = loss + getattr(a, "pair_w", 0.0) * p_loss
             terms["pair"] += float(p_loss.item())
             terms["pair_n"] += p_n
     if not torch.isfinite(loss):
@@ -769,8 +769,8 @@ def evaluate_split(model, encoded, batch_size, shared_prefix, autocast, prefix="
         i = 0
         while i < len(encoded):
             st_len = shape(encoded[i][2])[0]
-            step_bs = 1 if st_len > 2048 else max(batch_size, 1)
-            chunk = [encoded[i]] if step_bs == 1 else [item for item in encoded[i:i + step_bs] if shape(item[2])[0] <= 2048]
+            step_bs = 1 if st_len > MAX_PACKED else max(batch_size, 1)
+            chunk = [encoded[i]] if step_bs == 1 else [item for item in encoded[i:i + step_bs] if shape(item[2])[0] <= MAX_PACKED]
             i += len(chunk)
             with autocast:
                 logits_b = model.forward_batch([enc for _, _, enc in chunk], shared_prefix)
@@ -1032,7 +1032,7 @@ def main():
                             "train/tokens_seen": tokens_seen,
                             "train/epoch": ep + (mb + 1) / len(plan),
                         }
-                        if a.pair_w > 0:
+                        if getattr(a, "pair_w", 0.0) > 0:
                             log_d["train/pair_loss"] = pair_loss_val
                         sl.log(log_d, step=step)
                     run = Counter()

@@ -1,0 +1,662 @@
+{
+  "objective": -0.27832538862066025,
+  "paired_flip": null,
+  "unknowable": null,
+  "clean": {
+    "n": 936,
+    "nll": 0.2751038684881196,
+    "acc": 0.905982905982906,
+    "ece": 0.022989666367317946,
+    "brier": 0.13576327875509717,
+    "mean_conf": 0.8983527695468182,
+    "confident_error_rate": 0.013888888888888888,
+    "coverage_at_0_9": 0.7147435897435898,
+    "accuracy_at_0_9": 0.9805680119581465,
+    "coverage_at_5pct_error": 0.8942307692307693,
+    "coverage_at_1pct_error": 0.6068376068376068,
+    "aurc": 0.019437050724999794,
+    "error_rate_at_0_9": 0.01943198804185351,
+    "confidence_bias": -0.007630136436087787,
+    "top_bins": {
+      "0.9": {
+        "n": 669,
+        "errors": 13,
+        "error_rate": 0.01943198804185351
+      },
+      "0.95": {
+        "n": 553,
+        "errors": 5,
+        "error_rate": 0.009041591320072333
+      },
+      "0.99": {
+        "n": 43,
+        "errors": 0,
+        "error_rate": 0.0
+      }
+    },
+    "selective": {
+      "0.5": {
+        "coverage": 0.5,
+        "accuracy": 0.9893162393162394,
+        "confidence_cutoff": 0.9676485729919995
+      },
+      "0.8": {
+        "coverage": 0.8002136752136753,
+        "accuracy": 0.9706275033377837,
+        "confidence_cutoff": 0.8371710410834858
+      }
+    }
+  },
+  "tasks": {
+    "cfpb_issue_bank_account": {
+      "n": 48,
+      "nll": 0.5292540004374104,
+      "acc": 0.7291666666666666,
+      "ece": 0.07858335635787926,
+      "brier": 0.3285738382294932,
+      "mean_conf": 0.7543806741716518,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.22916666666666666,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 0.4166666666666667,
+      "coverage_at_1pct_error": 0.25,
+      "aurc": 0.11170360854790906,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": 0.025214007504985148,
+      "top_bins": {
+        "0.9": {
+          "n": 11,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 6,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5,
+          "accuracy": 0.9166666666666666,
+          "confidence_cutoff": 0.7927130315038329
+        },
+        "0.8": {
+          "coverage": 0.8125,
+          "accuracy": 0.7948717948717948,
+          "confidence_cutoff": 0.5408186867205722
+        }
+      }
+    },
+    "cfpb_issue_card": {
+      "n": 33,
+      "nll": 0.060485496838231526,
+      "acc": 1.0,
+      "ece": 0.05621919057383126,
+      "brier": 0.012111968663541948,
+      "mean_conf": 0.9437808094261686,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.8181818181818182,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 1.0,
+      "coverage_at_1pct_error": 1.0,
+      "aurc": 0.0,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": -0.0562191905738314,
+      "top_bins": {
+        "0.9": {
+          "n": 27,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 24,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5151515151515151,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9711702006541064
+        },
+        "0.8": {
+          "coverage": 0.8181818181818182,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9102139674826064
+        }
+      }
+    },
+    "cfpb_issue_credit_reporting": {
+      "n": 43,
+      "nll": 0.15996880875340524,
+      "acc": 0.9534883720930233,
+      "ece": 0.10520862760496819,
+      "brier": 0.0730073433340321,
+      "mean_conf": 0.8876156815301111,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.7209302325581395,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 1.0,
+      "coverage_at_1pct_error": 0.9069767441860465,
+      "aurc": 0.0033376958006619394,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": -0.06587269056291223,
+      "top_bins": {
+        "0.9": {
+          "n": 31,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 18,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5116279069767442,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9363642527435417
+        },
+        "0.8": {
+          "coverage": 0.813953488372093,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.8045142708816957
+        }
+      }
+    },
+    "cfpb_issue_debt_collection": {
+      "n": 45,
+      "nll": 0.4246931716749077,
+      "acc": 0.8222222222222222,
+      "ece": 0.13348893407491064,
+      "brier": 0.23128688917281714,
+      "mean_conf": 0.8376475877465266,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.6666666666666666,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 0.7333333333333333,
+      "coverage_at_1pct_error": 0.6666666666666666,
+      "aurc": 0.035480586618025965,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": 0.015425365524304402,
+      "top_bins": {
+        "0.9": {
+          "n": 30,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 19,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5111111111111111,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9418237888694982
+        },
+        "0.8": {
+          "coverage": 0.8,
+          "accuracy": 0.9166666666666666,
+          "confidence_cutoff": 0.7452465808550278
+        }
+      }
+    },
+    "cfpb_issue_money_transfer": {
+      "n": 39,
+      "nll": 0.23528947170954004,
+      "acc": 0.9487179487179487,
+      "ece": 0.11068555463786878,
+      "brier": 0.1182614217038147,
+      "mean_conf": 0.8738520509447963,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.5641025641025641,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 0.8717948717948718,
+      "coverage_at_1pct_error": 0.6923076923076923,
+      "aurc": 0.01275434190192915,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": -0.07486589777315233,
+      "top_bins": {
+        "0.9": {
+          "n": 22,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 13,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 2,
+          "errors": 0,
+          "error_rate": 0.0
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5128205128205128,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9228340229620553
+        },
+        "0.8": {
+          "coverage": 0.8205128205128205,
+          "accuracy": 0.96875,
+          "confidence_cutoff": 0.8208358906791617
+        }
+      }
+    },
+    "cfpb_issue_mortgage": {
+      "n": 50,
+      "nll": 0.20441714072209902,
+      "acc": 0.96,
+      "ece": 0.09265832580067182,
+      "brier": 0.09491456998277595,
+      "mean_conf": 0.8817307581604484,
+      "confident_error_rate": 0.02,
+      "coverage_at_0_9": 0.64,
+      "accuracy_at_0_9": 0.96875,
+      "coverage_at_5pct_error": 1.0,
+      "coverage_at_1pct_error": 0.56,
+      "aurc": 0.01184068598726114,
+      "error_rate_at_0_9": 0.03125,
+      "confidence_bias": -0.07826924183955153,
+      "top_bins": {
+        "0.9": {
+          "n": 32,
+          "errors": 1,
+          "error_rate": 0.03125
+        },
+        "0.95": {
+          "n": 26,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9557515208865455
+        },
+        "0.8": {
+          "coverage": 0.8,
+          "accuracy": 0.975,
+          "confidence_cutoff": 0.8174651234691399
+        }
+      }
+    },
+    "cfpb_issue_personal_loan": {
+      "n": 35,
+      "nll": 0.4140698009306185,
+      "acc": 0.8857142857142857,
+      "ece": 0.08155300317933005,
+      "brier": 0.20959655134093133,
+      "mean_conf": 0.843259700846877,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.4,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 0.6571428571428571,
+      "coverage_at_1pct_error": 0.4,
+      "aurc": 0.04422255748746764,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": -0.04245458486740872,
+      "top_bins": {
+        "0.9": {
+          "n": 14,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 11,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5142857142857142,
+          "accuracy": 0.9444444444444444,
+          "confidence_cutoff": 0.8573675407162659
+        },
+        "0.8": {
+          "coverage": 0.8,
+          "accuracy": 0.9285714285714286,
+          "confidence_cutoff": 0.7573513554423743
+        }
+      }
+    },
+    "cfpb_issue_student_loan": {
+      "n": 56,
+      "nll": 0.10381321800514007,
+      "acc": 0.9464285714285714,
+      "ece": 0.07038223322112513,
+      "brier": 0.05129645256861026,
+      "mean_conf": 0.9256637010392085,
+      "confident_error_rate": 0.0,
+      "coverage_at_0_9": 0.8214285714285714,
+      "accuracy_at_0_9": 1.0,
+      "coverage_at_5pct_error": 0.9821428571428571,
+      "coverage_at_1pct_error": 0.9464285714285714,
+      "aurc": 0.0019366711330997043,
+      "error_rate_at_0_9": 0.0,
+      "confidence_bias": -0.02076487038936292,
+      "top_bins": {
+        "0.9": {
+          "n": 46,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.95": {
+          "n": 37,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 6,
+          "errors": 0,
+          "error_rate": 0.0
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9749331055313307
+        },
+        "0.8": {
+          "coverage": 0.8035714285714286,
+          "accuracy": 1.0,
+          "confidence_cutoff": 0.9105558168851637
+        }
+      }
+    },
+    "cfpb_issue_vehicle_loan": {
+      "n": 43,
+      "nll": 0.37900783323105186,
+      "acc": 0.8604651162790697,
+      "ece": 0.06263925646728295,
+      "brier": 0.19298569517067155,
+      "mean_conf": 0.8371774618774528,
+      "confident_error_rate": 0.023255813953488372,
+      "coverage_at_0_9": 0.4418604651162791,
+      "accuracy_at_0_9": 0.9473684210526315,
+      "coverage_at_5pct_error": 0.7906976744186046,
+      "coverage_at_1pct_error": 0.4186046511627907,
+      "aurc": 0.03503963667609978,
+      "error_rate_at_0_9": 0.05263157894736842,
+      "confidence_bias": -0.023287654401616953,
+      "top_bins": {
+        "0.9": {
+          "n": 19,
+          "errors": 1,
+          "error_rate": 0.05263157894736842
+        },
+        "0.95": {
+          "n": 12,
+          "errors": 0,
+          "error_rate": 0.0
+        },
+        "0.99": {
+          "n": 0,
+          "errors": 0,
+          "error_rate": null
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5116279069767442,
+          "accuracy": 0.9545454545454546,
+          "confidence_cutoff": 0.8668794342702427
+        },
+        "0.8": {
+          "coverage": 0.813953488372093,
+          "accuracy": 0.9428571428571428,
+          "confidence_cutoff": 0.7041733350178724
+        }
+      }
+    },
+    "cfpb_product": {
+      "n": 544,
+      "nll": 0.27225494390419774,
+      "acc": 0.9117647058823529,
+      "ece": 0.02099279171841467,
+      "brier": 0.12774112952025188,
+      "mean_conf": 0.9230236800123055,
+      "confident_error_rate": 0.02022058823529412,
+      "coverage_at_0_9": 0.8033088235294118,
+      "accuracy_at_0_9": 0.9748283752860412,
+      "coverage_at_5pct_error": 0.9246323529411765,
+      "coverage_at_1pct_error": 0.43933823529411764,
+      "aurc": 0.017997124627051973,
+      "error_rate_at_0_9": 0.02517162471395881,
+      "confidence_bias": 0.011258974129952581,
+      "top_bins": {
+        "0.9": {
+          "n": 437,
+          "errors": 11,
+          "error_rate": 0.02517162471395881
+        },
+        "0.95": {
+          "n": 387,
+          "errors": 5,
+          "error_rate": 0.012919896640826873
+        },
+        "0.99": {
+          "n": 35,
+          "errors": 0,
+          "error_rate": 0.0
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5,
+          "accuracy": 0.9889705882352942,
+          "confidence_cutoff": 0.9752867018598691
+        },
+        "0.8": {
+          "coverage": 0.8014705882352942,
+          "accuracy": 0.9747706422018348,
+          "confidence_cutoff": 0.904193656781337
+        }
+      }
+    }
+  },
+  "variants": {
+    "clean": {
+      "n": 936,
+      "nll": 0.2751038684881196,
+      "acc": 0.905982905982906,
+      "ece": 0.022989666367317946,
+      "brier": 0.13576327875509717,
+      "mean_conf": 0.8983527695468182,
+      "confident_error_rate": 0.013888888888888888,
+      "coverage_at_0_9": 0.7147435897435898,
+      "accuracy_at_0_9": 0.9805680119581465,
+      "coverage_at_5pct_error": 0.8942307692307693,
+      "coverage_at_1pct_error": 0.6068376068376068,
+      "aurc": 0.019437050724999794,
+      "error_rate_at_0_9": 0.01943198804185351,
+      "confidence_bias": -0.007630136436087787,
+      "top_bins": {
+        "0.9": {
+          "n": 669,
+          "errors": 13,
+          "error_rate": 0.01943198804185351
+        },
+        "0.95": {
+          "n": 553,
+          "errors": 5,
+          "error_rate": 0.009041591320072333
+        },
+        "0.99": {
+          "n": 43,
+          "errors": 0,
+          "error_rate": 0.0
+        }
+      },
+      "selective": {
+        "0.5": {
+          "coverage": 0.5,
+          "accuracy": 0.9893162393162394,
+          "confidence_cutoff": 0.9676485729919995
+        },
+        "0.8": {
+          "coverage": 0.8002136752136753,
+          "accuracy": 0.9706275033377837,
+          "confidence_cutoff": 0.8371710410834858
+        }
+      }
+    }
+  },
+  "heldout_tasks": {},
+  "permutation": {
+    "n": 0,
+    "mean_max_delta": null,
+    "flip_rate": null
+  },
+  "temperature": 1.0,
+  "calibrated_clean": {
+    "n": 936,
+    "nll": 0.2751038684881196,
+    "acc": 0.905982905982906,
+    "ece": 0.022989666367317946,
+    "brier": 0.13576327875509717,
+    "mean_conf": 0.8983527695468182,
+    "confident_error_rate": 0.013888888888888888,
+    "coverage_at_0_9": 0.7147435897435898,
+    "accuracy_at_0_9": 0.9805680119581465,
+    "coverage_at_5pct_error": 0.8942307692307693,
+    "coverage_at_1pct_error": 0.6068376068376068,
+    "aurc": 0.019437050724999794,
+    "error_rate_at_0_9": 0.01943198804185351,
+    "confidence_bias": -0.007630136436087787,
+    "top_bins": {
+      "0.9": {
+        "n": 669,
+        "errors": 13,
+        "error_rate": 0.01943198804185351
+      },
+      "0.95": {
+        "n": 553,
+        "errors": 5,
+        "error_rate": 0.009041591320072333
+      },
+      "0.99": {
+        "n": 43,
+        "errors": 0,
+        "error_rate": 0.0
+      }
+    },
+    "selective": {
+      "0.5": {
+        "coverage": 0.5,
+        "accuracy": 0.9893162393162394,
+        "confidence_cutoff": 0.9676485729919995
+      },
+      "0.8": {
+        "coverage": 0.8002136752136753,
+        "accuracy": 0.9706275033377837,
+        "confidence_cutoff": 0.8371710410834858
+      }
+    }
+  },
+  "metric_policy": {
+    "version": 2,
+    "selective_ties": "whole_confidence_groups",
+    "coverage_at_error": "in-sample maximum over confidence thresholds; not a deployed error guarantee",
+    "aurc": "right-step integral over whole confidence groups",
+    "confident_error_rate": "high-confidence errors divided by all questions",
+    "error_rate_at_0_9": "errors divided by questions accepted at p_max >= 0.9",
+    "nll": "exact from logits when recorded; otherwise from floored probabilities",
+    "nll_floor": 1e-09,
+    "renormalize_returned_probabilities": true,
+    "raw_sums_outside_1e_5": 0,
+    "returned_zeros": 0
+  },
+  "coverage": {
+    "requested_records": 574,
+    "requested_questions": 936,
+    "evaluated_records": 574,
+    "evaluated_questions": 936,
+    "rejected_records": 0,
+    "truncated_records": 0
+  },
+  "latency_ms": {
+    "median": 398.4695170001942,
+    "p95": 1461.0693110029388
+  },
+  "calibration": {
+    "inference_temperature": 1.909683207820833,
+    "additional_temperature": 1.0,
+    "logits_recorded": true
+  },
+  "suite_sha256": "711903d1241cadbfb9e0a20c93d978762123dcbec0108de9c539a60a753cf8d2",
+  "data": null,
+  "date_facts": false,
+  "rotations": 1,
+  "run": "runs/kev-4b-sota-selected",
+  "split": "test",
+  "calibration_applied": true,
+  "environment": {
+    "packages": {
+      "torch": "2.14.1+cu130",
+      "transformers": "5.22.1",
+      "peft": "0.21.2",
+      "flash-linear-attention": "0.6.0",
+      "triton": "3.8.0",
+      "causal-conv1d": "1.7.0",
+      "mlx": null,
+      "mlx-lm": null
+    },
+    "device": "cuda",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "backend": "torch",
+    "dtype": "float32",
+    "triton_f32_default": null,
+    "attention": "sdpa",
+    "deltanet": {
+      "forward": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5GatedDeltaNet.forward",
+      "causal_conv1d_fn": "causal_conv1d.causal_conv1d_interface.causal_conv1d_fn",
+      "torch_chunk_gated_delta_rule": "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule"
+    }
+  },
+  "remote": null
+}

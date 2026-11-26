@@ -21,14 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from kev.checkpoint import read_meta, write_meta  # noqa: E402
 from kev.model import DecisionModel, load_tokenizer  # noqa: E402
+from kev.suite import read_json, write_json  # noqa: E402
 
 
 def make_exact_rank_sum_lora(ckpt_a: Path, ckpt_b: Path, w: float, out_dir: Path, base_extra: dict | None = None) -> float:
     shutil.rmtree(out_dir, ignore_errors=True)
     shutil.copytree(ckpt_a, out_dir)
 
-    cfg_a = json.loads((ckpt_a / "adapter_config.json").read_text())
-    cfg_b = json.loads((ckpt_b / "adapter_config.json").read_text())
+    cfg_a = read_json(ckpt_a / "adapter_config.json")
+    cfg_b = read_json(ckpt_b / "adapter_config.json")
     r_a, alpha_a = int(cfg_a["r"]), float(cfg_a["lora_alpha"])
     r_b, alpha_b = int(cfg_b["r"]), float(cfg_b["lora_alpha"])
     scale_a = alpha_a / (r_a ** 0.5 if cfg_a.get("use_rslora") else r_a)
@@ -65,7 +66,7 @@ def make_exact_rank_sum_lora(ckpt_a: Path, ckpt_b: Path, w: float, out_dir: Path
     cfg_out["r"] = r_sum
     cfg_out["lora_alpha"] = r_sum
     cfg_out["use_rslora"] = False
-    (out_dir / "adapter_config.json").write_text(json.dumps(cfg_out, indent=2) + "\n")
+    write_json(out_dir / "adapter_config.json", cfg_out)
 
     ma = read_meta(ckpt_a)
     mb = read_meta(ckpt_b)

@@ -1,0 +1,737 @@
+{
+  "suite": "evals/breadth-v1",
+  "suite_manifest_sha256": "8da6d1e6373c1c8d01ee982063f41e0dec33a09bb23af76847c5cdd887b2647d",
+  "split": "development",
+  "formula": {
+    "helper": "scripts/breadth_report.py",
+    "metrics": {
+      "accuracy": "fraction of questions answered right",
+      "case_exact": "fraction of records with every question right"
+    },
+    "chance": "expected score of uniform random answers: mean of 1/K over questions (accuracy), mean over records of the product of 1/K (case_exact)",
+    "skill": "clip((score - chance) / (1 - chance)) with unanswered questions scored wrong; area = mean of its datasets; index = 100 x mean of the five areas",
+    "calibration": "ECE (10 bins) and Brier on the returned probabilities of answered questions, per dataset, area and pooled"
+  },
+  "sources": {
+    "Official-Kev-0.8B": {
+      "dir": "runs/fam-08b-breadth",
+      "rows_sha256": "5b83405ad6621c3d96b423b992dcfae34868481ceeab77ae581ff40e54f2823c",
+      "run": "jaredpalmer/kev-0.8b@9a45d25eb2ab761841196625383fa1dff0e56c1e"
+    },
+    "Kev-0.8B-SOTA": {
+      "dir": "runs/sota-breadth-dev",
+      "rows_sha256": "3db2699cbc8801aeea84741e3580c8f7d4172b066f794bc835de7a20fee8506b",
+      "run": "runs/kev-08b-sota-selected"
+    }
+  },
+  "systems": {
+    "Official-Kev-0.8B": {
+      "datasets": {
+        "musr": {
+          "area": "knowledge",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.4666666666666667,
+          "chance": 0.39166666666666666,
+          "skill": 0.12328767123287672,
+          "answered": 1.0,
+          "accuracy_answered": 0.4666666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.08991671787944039,
+            "brier": 0.608623758849566,
+            "nll": 0.9591551097866109,
+            "mean_conf": 0.5534579823002601
+          }
+        },
+        "sata_bench": {
+          "area": "knowledge",
+          "metric": "case_exact",
+          "units": 150,
+          "score": 0.2733333333333333,
+          "chance": 0.019010416666666665,
+          "skill": 0.2592513936819751,
+          "answered": 1.0,
+          "accuracy_answered": 0.2733333333333333,
+          "calibration": {
+            "n": 959,
+            "ece": 0.023162088288351236,
+            "brier": 0.32839659500804036,
+            "nll": 0.49069378319804513,
+            "mean_conf": 0.753002127417527
+          }
+        },
+        "chessbench": {
+          "area": "knowledge",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.24,
+          "chance": 0.12893386243386243,
+          "skill": 0.12750597546642045,
+          "answered": 1.0,
+          "accuracy_answered": 0.24,
+          "calibration": {
+            "n": 150,
+            "ece": 0.07955458256633766,
+            "brier": 0.8536155206835774,
+            "nll": 2.1028353889913878,
+            "mean_conf": 0.18506396553101412
+          }
+        },
+        "contractnli": {
+          "area": "language",
+          "metric": "accuracy",
+          "units": 160,
+          "score": 0.4125,
+          "chance": 0.33333333333333337,
+          "skill": 0.11874999999999991,
+          "answered": 1.0,
+          "accuracy_answered": 0.4125,
+          "calibration": {
+            "n": 160,
+            "ece": 0.1714697517044421,
+            "brier": 0.6762374831718749,
+            "nll": 1.0972389141389143,
+            "mean_conf": 0.574122263756174
+          }
+        },
+        "hellaswag": {
+          "area": "language",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5066666666666667,
+          "chance": 0.25,
+          "skill": 0.34222222222222226,
+          "answered": 1.0,
+          "accuracy_answered": 0.5066666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.05560425685120423,
+            "brier": 0.6026068625433968,
+            "nll": 1.110231720052441,
+            "mean_conf": 0.4913381914293361
+          }
+        },
+        "clinc150": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.7733333333333333,
+          "chance": 0.09999999999999998,
+          "skill": 0.7481481481481481,
+          "answered": 1.0,
+          "accuracy_answered": 0.7733333333333333,
+          "calibration": {
+            "n": 150,
+            "ece": 0.08733556997729613,
+            "brier": 0.336428884498263,
+            "nll": 0.6984750720268978,
+            "mean_conf": 0.7114966194829189
+          }
+        },
+        "sgd": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5666666666666667,
+          "chance": 0.3655555555555555,
+          "skill": 0.3169877408056042,
+          "answered": 1.0,
+          "accuracy_answered": 0.5666666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.0951396123344954,
+            "brier": 0.5822780637901932,
+            "nll": 0.965561117157727,
+            "mean_conf": 0.654962205194089
+          }
+        },
+        "bright": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.36,
+          "chance": 0.19999999999999996,
+          "skill": 0.20000000000000004,
+          "answered": 1.0,
+          "accuracy_answered": 0.36,
+          "calibration": {
+            "n": 150,
+            "ece": 0.09561249668698575,
+            "brier": 0.7532872520813277,
+            "nll": 1.547166918111502,
+            "mean_conf": 0.39686211894024903
+          }
+        },
+        "bfcl": {
+          "area": "tools",
+          "metric": "case_exact",
+          "units": 150,
+          "score": 0.7466666666666667,
+          "chance": 0.33869791666666665,
+          "skill": 0.616917382058754,
+          "answered": 1.0,
+          "accuracy_answered": 0.7466666666666667,
+          "calibration": {
+            "n": 306,
+            "ece": 0.041779773785732666,
+            "brier": 0.2765883542613126,
+            "nll": 0.42974870834959533,
+            "mean_conf": 0.763907714848801
+          }
+        },
+        "toolret": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.49333333333333335,
+          "chance": 0.19999999999999996,
+          "skill": 0.3666666666666667,
+          "answered": 1.0,
+          "accuracy_answered": 0.49333333333333335,
+          "calibration": {
+            "n": 150,
+            "ece": 0.04098631329799948,
+            "brier": 0.6398298261806676,
+            "nll": 1.3199177431433669,
+            "mean_conf": 0.5210317842060083
+          }
+        },
+        "apibank": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.74,
+          "chance": 0.125,
+          "skill": 0.7028571428571428,
+          "answered": 1.0,
+          "accuracy_answered": 0.74,
+          "calibration": {
+            "n": 150,
+            "ece": 0.12559716782008465,
+            "brier": 0.387654469323846,
+            "nll": 0.8353955720345154,
+            "mean_conf": 0.6144028321799154
+          }
+        },
+        "routerbench": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.26666666666666666,
+          "chance": 0.2129444444444444,
+          "skill": 0.06825721747723587,
+          "answered": 1.0,
+          "accuracy_answered": 0.26666666666666666,
+          "calibration": {
+            "n": 150,
+            "ece": 0.0764484342968968,
+            "brier": 0.7968180191542729,
+            "nll": 1.6647277322971472,
+            "mean_conf": 0.3344879216305966
+          }
+        },
+        "humicroedit": {
+          "area": "arts",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.44666666666666666,
+          "chance": 0.5,
+          "skill": 0.0,
+          "answered": 1.0,
+          "accuracy_answered": 0.44666666666666666,
+          "calibration": {
+            "n": 150,
+            "ece": 0.20511020634211294,
+            "brier": 0.6206834943349409,
+            "nll": 0.8330089784584233,
+            "mean_conf": 0.6517768730087795
+          }
+        },
+        "cfcolor": {
+          "area": "arts",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5066666666666667,
+          "chance": 0.5,
+          "skill": 0.01333333333333342,
+          "answered": 1.0,
+          "accuracy_answered": 0.5066666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.07710513045534013,
+            "brier": 0.5059873463597969,
+            "nll": 0.6992854091388565,
+            "mean_conf": 0.582893270350246
+          }
+        }
+      },
+      "areas": {
+        "knowledge": {
+          "label": "Knowledge & Reasoning",
+          "datasets": [
+            "musr",
+            "sata_bench",
+            "chessbench"
+          ],
+          "skill": 0.17001501346042405,
+          "score": 0.32666666666666666,
+          "calibration": {
+            "n": 1259,
+            "ece": 0.03275538930929537,
+            "brier": 0.42435919502993025,
+            "nll": 0.7385813446414814,
+            "mean_conf": 0.6615626150660044
+          }
+        },
+        "language": {
+          "label": "Language Understanding",
+          "datasets": [
+            "contractnli",
+            "hellaswag"
+          ],
+          "skill": 0.23048611111111109,
+          "score": 0.45958333333333334,
+          "calibration": {
+            "n": 310,
+            "ece": 0.08032567935705105,
+            "brier": 0.640609763512934,
+            "nll": 1.1035257557099756,
+            "mean_conf": 0.5340654545657685
+          }
+        },
+        "retrieval": {
+          "label": "Retrieval & Classification",
+          "datasets": [
+            "clinc150",
+            "sgd",
+            "bright"
+          ],
+          "skill": 0.4217119629845841,
+          "score": 0.5666666666666665,
+          "calibration": {
+            "n": 450,
+            "ece": 0.04745418363731181,
+            "brier": 0.5573314001232613,
+            "nll": 1.0704010357653755,
+            "mean_conf": 0.587773647872419
+          }
+        },
+        "tools": {
+          "label": "Tools & Automation",
+          "datasets": [
+            "bfcl",
+            "toolret",
+            "apibank",
+            "routerbench"
+          ],
+          "skill": 0.4386746022649498,
+          "score": 0.5616666666666666,
+          "calibration": {
+            "n": 756,
+            "ece": 0.02396601974231265,
+            "brier": 0.4739171740777509,
+            "nll": 0.9318905580373421,
+            "mean_conf": 0.6008520389500147
+          }
+        },
+        "arts": {
+          "label": "Arts & Human Taste",
+          "datasets": [
+            "humicroedit",
+            "cfcolor"
+          ],
+          "skill": 0.00666666666666671,
+          "score": 0.4766666666666667,
+          "calibration": {
+            "n": 300,
+            "ece": 0.14066840501284614,
+            "brier": 0.5633354203473688,
+            "nll": 0.7661471937986399,
+            "mean_conf": 0.6173350716795127
+          }
+        }
+      },
+      "overall": {
+        "index": 25.351087129754717,
+        "raw_index": 47.824999999999996,
+        "question_accuracy_answered": 0.5970731707317073,
+        "answered_questions": 3075,
+        "questions": 3075,
+        "calibration": {
+          "n": 3075,
+          "ece": 0.0317627425736172,
+          "brier": 0.4913620790224877,
+          "nll": 0.8741465961899054,
+          "mean_conf": 0.6186700578133794
+        },
+        "mean_dataset_ece": 0.09034443587762282
+      }
+    },
+    "Kev-0.8B-SOTA": {
+      "datasets": {
+        "musr": {
+          "area": "knowledge",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5266666666666666,
+          "chance": 0.39166666666666666,
+          "skill": 0.22191780821917798,
+          "answered": 1.0,
+          "accuracy_answered": 0.5266666666666666,
+          "calibration": {
+            "n": 150,
+            "ece": 0.15084326255331357,
+            "brier": 0.5876731212726285,
+            "nll": 0.9301555495323487,
+            "mean_conf": 0.5336384604115852
+          }
+        },
+        "sata_bench": {
+          "area": "knowledge",
+          "metric": "case_exact",
+          "units": 150,
+          "score": 0.2866666666666667,
+          "chance": 0.019010416666666665,
+          "skill": 0.2728431112290948,
+          "answered": 1.0,
+          "accuracy_answered": 0.2866666666666667,
+          "calibration": {
+            "n": 959,
+            "ece": 0.0528346884837002,
+            "brier": 0.3482714584492208,
+            "nll": 0.5154773544800839,
+            "mean_conf": 0.7892228067223497
+          }
+        },
+        "chessbench": {
+          "area": "knowledge",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.14666666666666667,
+          "chance": 0.12893386243386243,
+          "skill": 0.020357586488612453,
+          "answered": 1.0,
+          "accuracy_answered": 0.14666666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.03347717335541534,
+            "brier": 0.8669172963093456,
+            "nll": 2.137492660075775,
+            "mean_conf": 0.17256950054012246
+          }
+        },
+        "contractnli": {
+          "area": "language",
+          "metric": "accuracy",
+          "units": 160,
+          "score": 0.4125,
+          "chance": 0.33333333333333337,
+          "skill": 0.11874999999999991,
+          "answered": 1.0,
+          "accuracy_answered": 0.4125,
+          "calibration": {
+            "n": 160,
+            "ece": 0.1318802775077371,
+            "brier": 0.642956951644861,
+            "nll": 1.05257800901961,
+            "mean_conf": 0.5010056385079326
+          }
+        },
+        "hellaswag": {
+          "area": "language",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5466666666666666,
+          "chance": 0.25,
+          "skill": 0.3955555555555555,
+          "answered": 1.0,
+          "accuracy_answered": 0.5466666666666666,
+          "calibration": {
+            "n": 150,
+            "ece": 0.08688596821518113,
+            "brier": 0.5948305280779537,
+            "nll": 1.105946612627857,
+            "mean_conf": 0.4721499318048406
+          }
+        },
+        "clinc150": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.82,
+          "chance": 0.09999999999999998,
+          "skill": 0.7999999999999999,
+          "answered": 1.0,
+          "accuracy_answered": 0.82,
+          "calibration": {
+            "n": 150,
+            "ece": 0.24718892627961217,
+            "brier": 0.3222986719374236,
+            "nll": 0.7532926975900979,
+            "mean_conf": 0.5845879962802168
+          }
+        },
+        "sgd": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5933333333333334,
+          "chance": 0.3655555555555555,
+          "skill": 0.3590192644483364,
+          "answered": 1.0,
+          "accuracy_answered": 0.5933333333333334,
+          "calibration": {
+            "n": 150,
+            "ece": 0.05702533667877236,
+            "brier": 0.5402450606462872,
+            "nll": 0.8884337905857614,
+            "mean_conf": 0.6180267379456502
+          }
+        },
+        "bright": {
+          "area": "retrieval",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.41333333333333333,
+          "chance": 0.19999999999999996,
+          "skill": 0.2666666666666667,
+          "answered": 1.0,
+          "accuracy_answered": 0.41333333333333333,
+          "calibration": {
+            "n": 150,
+            "ece": 0.1147609566398225,
+            "brier": 0.7268532200240237,
+            "nll": 1.4622102256963183,
+            "mean_conf": 0.3127244799463813
+          }
+        },
+        "bfcl": {
+          "area": "tools",
+          "metric": "case_exact",
+          "units": 150,
+          "score": 0.7466666666666667,
+          "chance": 0.33869791666666665,
+          "skill": 0.616917382058754,
+          "answered": 1.0,
+          "accuracy_answered": 0.7466666666666667,
+          "calibration": {
+            "n": 306,
+            "ece": 0.07476472647365799,
+            "brier": 0.24923148120626937,
+            "nll": 0.40177388440927736,
+            "mean_conf": 0.7585686068596754
+          }
+        },
+        "toolret": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.49333333333333335,
+          "chance": 0.19999999999999996,
+          "skill": 0.3666666666666667,
+          "answered": 1.0,
+          "accuracy_answered": 0.49333333333333335,
+          "calibration": {
+            "n": 150,
+            "ece": 0.04559312013058646,
+            "brier": 0.6356478765129475,
+            "nll": 1.2825047223878265,
+            "mean_conf": 0.46249583954291307
+          }
+        },
+        "apibank": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.7866666666666666,
+          "chance": 0.125,
+          "skill": 0.7561904761904762,
+          "answered": 1.0,
+          "accuracy_answered": 0.7866666666666666,
+          "calibration": {
+            "n": 150,
+            "ece": 0.24429313200047403,
+            "brier": 0.40250172087382113,
+            "nll": 0.8930441029782492,
+            "mean_conf": 0.5423735346661928
+          }
+        },
+        "routerbench": {
+          "area": "tools",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.17333333333333334,
+          "chance": 0.2129444444444444,
+          "skill": 0.0,
+          "answered": 1.0,
+          "accuracy_answered": 0.17333333333333334,
+          "calibration": {
+            "n": 150,
+            "ece": 0.12595431651645125,
+            "brier": 0.7960272079461493,
+            "nll": 1.6993888179634147,
+            "mean_conf": 0.2834919661749222
+          }
+        },
+        "humicroedit": {
+          "area": "arts",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.4666666666666667,
+          "chance": 0.5,
+          "skill": 0.0,
+          "answered": 1.0,
+          "accuracy_answered": 0.4666666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.19774149436881183,
+            "brier": 0.5994498432297163,
+            "nll": 0.8131952832499606,
+            "mean_conf": 0.6644081610354785
+          }
+        },
+        "cfcolor": {
+          "area": "arts",
+          "metric": "accuracy",
+          "units": 150,
+          "score": 0.5666666666666667,
+          "chance": 0.5,
+          "skill": 0.1333333333333333,
+          "answered": 1.0,
+          "accuracy_answered": 0.5666666666666667,
+          "calibration": {
+            "n": 150,
+            "ece": 0.03736639196086433,
+            "brier": 0.49416439874843215,
+            "nll": 0.6873026785820486,
+            "mean_conf": 0.5293002747058023
+          }
+        }
+      },
+      "areas": {
+        "knowledge": {
+          "label": "Knowledge & Reasoning",
+          "datasets": [
+            "musr",
+            "sata_bench",
+            "chessbench"
+          ],
+          "skill": 0.1717061686456284,
+          "score": 0.32,
+          "calibration": {
+            "n": 1259,
+            "ece": 0.056437240448270046,
+            "brier": 0.4385868874424931,
+            "nll": 0.7581334506653049,
+            "mean_conf": 0.6853025145269972
+          }
+        },
+        "language": {
+          "label": "Language Understanding",
+          "datasets": [
+            "contractnli",
+            "hellaswag"
+          ],
+          "skill": 0.2571527777777777,
+          "score": 0.4795833333333333,
+          "calibration": {
+            "n": 310,
+            "ece": 0.08343081596357246,
+            "brier": 0.6196699724995833,
+            "nll": 1.0784015268945684,
+            "mean_conf": 0.48704319978063
+          }
+        },
+        "retrieval": {
+          "label": "Retrieval & Classification",
+          "datasets": [
+            "clinc150",
+            "sgd",
+            "bright"
+          ],
+          "skill": 0.475228643705001,
+          "score": 0.6088888888888889,
+          "calibration": {
+            "n": 450,
+            "ece": 0.11513576474363567,
+            "brier": 0.5297989842025782,
+            "nll": 1.0346455712907259,
+            "mean_conf": 0.5051130713907495
+          }
+        },
+        "tools": {
+          "label": "Tools & Automation",
+          "datasets": [
+            "bfcl",
+            "toolret",
+            "apibank",
+            "routerbench"
+          ],
+          "skill": 0.4349436312289742,
+          "score": 0.5499999999999999,
+          "calibration": {
+            "n": 756,
+            "ece": 0.09834528851507751,
+            "brier": 0.4648033783717674,
+            "nll": 0.931459596731035,
+            "mean_conf": 0.5626669242813027
+          }
+        },
+        "arts": {
+          "label": "Arts & Human Taste",
+          "datasets": [
+            "humicroedit",
+            "cfcolor"
+          ],
+          "skill": 0.06666666666666665,
+          "score": 0.5166666666666666,
+          "calibration": {
+            "n": 300,
+            "ece": 0.083026273839925,
+            "brier": 0.5468071209890742,
+            "nll": 0.7502489809160046,
+            "mean_conf": 0.5968542178706404
+          }
+        }
+      },
+      "overall": {
+        "index": 28.11395776048096,
+        "raw_index": 49.50277777777777,
+        "question_accuracy_answered": 0.6061788617886179,
+        "answered_questions": 3075,
+        "questions": 3075,
+        "calibration": {
+          "n": 3075,
+          "ece": 0.03454154456548244,
+          "brier": 0.4871940214640352,
+          "nll": 0.8727294777916181,
+          "mean_conf": 0.600166699175668
+        },
+        "mean_dataset_ece": 0.11432926936888574
+      }
+    }
+  },
+  "uncertainty": {
+    "samples": 2000,
+    "seed": 0,
+    "unit": "record, resampled within each dataset, paired across systems",
+    "index": {
+      "Official-Kev-0.8B": [
+        23.112047777002516,
+        28.20991334609806
+      ],
+      "Kev-0.8B-SOTA": [
+        25.659618016946965,
+        30.981209156122777
+      ]
+    },
+    "difference_from": "Official-Kev-0.8B",
+    "difference": {
+      "Kev-0.8B-SOTA": [
+        -0.1442455505177444,
+        5.35669769852304
+      ]
+    }
+  }
+}
